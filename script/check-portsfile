@@ -48,6 +48,27 @@ for brewfile in "$root"/Brewfile "$root"/Brewfile.*; do
       failed=1
     fi
   done <<< "$formulas"
+
+  # Also catch stale MacPorts entries when a formula was removed from its
+  # Brewfile. The two lists should stay aligned in both directions.
+  while IFS= read -r port; do
+    [ -n "$port" ] || continue
+    matched=0
+    while IFS= read -r formula; do
+      [ -n "$formula" ] || continue
+      mapped="$(awk -v formula="$formula" '$1 == "#" && $2 == "@map" { split($3, pair, "="); if (pair[1] == formula) { print pair[2]; exit } }' "$portsfile")"
+      expected="${mapped:-$formula}"
+      if [ "$expected" = "$port" ]; then
+        matched=1
+        break
+      fi
+    done <<< "$formulas"
+
+    if [ "$matched" -eq 0 ]; then
+      echo "Stale MacPorts entry '$port' in ${portsfile##*/} (no matching Brewfile formula or @map)" >&2
+      failed=1
+    fi
+  done < <(awk '$1 !~ /^#/ && NF { print $1 }' "$portsfile")
 done
 
 if [ "$failed" -ne 0 ]; then
