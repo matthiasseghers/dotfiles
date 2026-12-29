@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+#
+# Check that every Brewfile formula has a corresponding MacPorts entry or
+# an explicit, documented exception in the matching Portsfile.
+#
+# An optional mapping is written as:
+#   # @map brew-formula=macports-port
+# An intentional exception is written as:
+#   # @skip brew-formula reason
+#
+# Group files mirror one another: Brewfile.work -> Portsfile.work.
+
+set -euo pipefail
+root="$(cd "$(dirname "$0")/.." && pwd -P)"
+failed=0
+checked=0
+skipped=0
+
+for brewfile in "$root"/Brewfile "$root"/Brewfile.*; do
+  [ -f "$brewfile" ] || continue
+  case "$brewfile" in
+    *.lock.json) continue ;;
+  esac
+
+  suffix="${brewfile#"$root"/Brewfile}"
+  portsfile="$root/Portsfile$suffix"
+  formulas="$(sed -nE "s/^[[:space:]]*brew[[:space:]]+['\"]([^'\"]+)['\"].*/\1/p" "$brewfile" | sort -u)"
+  [ -n "$formulas" ] || continue
+
+  if [ ! -f "$portsfile" ]; then
+    echo "Missing $portsfile for formulas in ${brewfile##*/}" >&2
+    failed=1
+    continue
+  fi
+
+  while IFS= read -r formula; do
+    [ -n "$formula" ] || continue
+    mapped="$(awk -v formula="$formula" '$1 == "#" && $2 == "@map" { split($3, pair, "="); if (pair[1] == formula) { print pair[2]; exit } }' "$portsfile")"
+    expected="${mapped:-$formula}"
+
+    if awk '$1 !~ /^#/ && NF { print $1 }' "$portsfile" | grep -F -x -q "$expected"; then
+      checked=$((checked + 1))
+    elif awk -v formula="$formula" '$1 == "#" && $2 == "@skip" && $3 == formula { found=1 } END { exit !found }' "$portsfile"; then
+      echo "Documented Intel exception: $formula (${portsfile##*/})"
+      skipped=$((skipped + 1))
+    else
+      echo "Missing MacPorts equivalent for '$formula' in ${portsfile##*/}" >&2
+      failed=1
+    fi
+  done <<< "$formulas"
+done
+
+if [ "$failed" -ne 0 ]; then
+  exit 1
+fi
+
+echo "MacPorts package coverage OK: $checked mapped packages, $skipped documented exceptions."
