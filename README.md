@@ -99,7 +99,7 @@ Apps are split across plain Brewfiles - one shared file every Mac gets, plus one
 
 Pick your group per machine in `~/.localgroups` (names, space- or comma-separated; all uncommented lines combine) - a single `work` is enough. `system/localgroups.example` is a commented template.
 
-- **Lifecycle**: no active line (no file, empty file, everything commented) installs the shared `Brewfile` only; adding a group later is "edit the file, run `dot`"; **nothing is ever uninstalled automatically**, so removing an app from a Brewfile leaves it on disk. Typos in the selection are reported by `dot` (via `script/install`) and `dot-doctor` before anything is installed. `DOTFILES_GROUPS="work" dot` overrides one run (CI uses it)
+- **Lifecycle**: no active line (no file, empty file, everything commented) installs the shared `Brewfile` on Apple Silicon or `Portsfile` on Intel; adding a group later is "edit the file, run `dot`"; **nothing is ever uninstalled automatically**, so removing an app from a package list leaves it on disk. Typos in the selection are reported by `dot` (via `script/install`) and `dot-doctor` before anything is installed. `DOTFILES_GROUPS="work" dot` overrides one run (CI uses it)
 - **New group**: create `Brewfile.<name>` in the repo root; add `Portsfile.<name>` when that group needs Intel CLI packages. Each app appears in exactly one Brewfile, enforced by the `no-duplicate-brewfile-entries` pre-commit hook, and taps sit in the same file as the formulae/casks that need them
 
 ## machine-specific config
