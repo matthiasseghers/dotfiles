@@ -26,6 +26,7 @@ for brewfile in "$root"/Brewfile "$root"/Brewfile.*; do
   portsfile="$root/Portsfile$suffix"
   formulas="$(sed -nE "s/^[[:space:]]*brew[[:space:]]+['\"]([^'\"]+)['\"].*/\1/p" "$brewfile" | sort -u)"
   [ -n "$formulas" ] || continue
+  expected_ports=""
 
   if [ ! -f "$portsfile" ]; then
     echo "Missing $portsfile for formulas in ${brewfile##*/}" >&2
@@ -40,6 +41,8 @@ for brewfile in "$root"/Brewfile "$root"/Brewfile.*; do
 
     if awk -v expected="$expected" '$1 !~ /^#/ && $1 == expected { found=1 } END { exit !found }' "$portsfile"; then
       checked=$((checked + 1))
+      expected_ports="${expected_ports}${expected}
+"
     elif awk -v formula="$formula" '$1 == "#" && $2 == "@skip" && $3 == formula { found=1 } END { exit !found }' "$portsfile"; then
       echo "Documented Intel exception: $formula (${portsfile##*/})"
       skipped=$((skipped + 1))
@@ -53,21 +56,15 @@ for brewfile in "$root"/Brewfile "$root"/Brewfile.*; do
   # Brewfile. The two lists should stay aligned in both directions.
   while IFS= read -r port; do
     [ -n "$port" ] || continue
-    matched=0
-    while IFS= read -r formula; do
-      [ -n "$formula" ] || continue
-      mapped="$(awk -v formula="$formula" '$1 == "#" && $2 == "@map" { split($3, pair, "="); if (pair[1] == formula) { print pair[2]; exit } }' "$portsfile")"
-      expected="${mapped:-$formula}"
-      if [ "$expected" = "$port" ]; then
-        matched=1
-        break
-      fi
-    done <<< "$formulas"
-
-    if [ "$matched" -eq 0 ]; then
-      echo "Stale MacPorts entry '$port' in ${portsfile##*/} (no matching Brewfile formula or @map)" >&2
-      failed=1
-    fi
+    case "$expected_ports" in
+      *"
+$port
+"*) ;;
+      *)
+        echo "Stale MacPorts entry '$port' in ${portsfile##*/} (no matching Brewfile formula or @map)" >&2
+        failed=1
+        ;;
+    esac
   done < <(awk '$1 !~ /^#/ && NF { print $1 }' "$portsfile")
 done
 
