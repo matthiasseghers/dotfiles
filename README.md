@@ -22,6 +22,19 @@ Personal dotfiles for a Python development environment on macOS (PHP tooling liv
 
 This setup intentionally uses **Homebrew on Apple Silicon** and **MacPorts on legacy Intel**. Shared scripts select the package manager through `script/lib/platform.sh`; manager-specific install and update commands live under `homebrew/` and `macports/`. The topic-based configuration remains independent of that choice.
 
+```mermaid
+flowchart TD
+    A[Start dotfiles setup] --> B{Detect macOS architecture}
+    B -->|Apple Silicon| C[Homebrew]
+    B -->|Intel| D[MacPorts]
+    B -->|Other| E[No package manager]
+    C --> F[Install or update Homebrew packages]
+    D --> G[Install or update MacPorts packages]
+    E --> H[Continue with shared dotfiles setup]
+    F --> H
+    G --> H
+```
+
 - **Fresh Intel Mac**: install Apple's Command Line Tools (`xcode-select --install`), install MacPorts using its [official macOS installer](https://www.macports.org/install.php), open a new terminal, then run `dot`. MacPorts itself is a manual prerequisite; `dot` updates it and installs the packages from `Portsfile` and any selected `Portsfile.<group>` using normal `sudo` prompts.
 - MacPorts does not provide Homebrew casks. `script/bootstrap` prints the cask entries from the shared Brewfiles and selected group for manual installation of GUI apps and the 1Password CLI.
 - The Intel work group installs PHP from `Portsfile.work`; install Composer separately using the [official PHAR instructions](https://getcomposer.org/download/) into `~/.local/bin`. `marp-cli` is a documented npm exception; `spaceman-diff` is an optional tool without a suitable MacPorts port.
