@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+#
+# Exercise MacPorts package installation without invoking a real package manager.
+
+set -euo pipefail
+root="$(cd "$(dirname "$0")/.." && pwd -P)"
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+
+cat > "$tmp/uname" <<'STUB'
+#!/bin/sh
+if [ "${1:-}" = "-m" ]; then
+  echo x86_64
+else
+  echo Darwin
+fi
+STUB
+
+cat > "$tmp/sysctl" <<'STUB'
+#!/bin/sh
+echo 0
+STUB
+
+cat > "$tmp/port" <<'STUB'
+#!/bin/sh
+printf '%s\n' "$*" >> "$PORT_LOG"
+if [ "${PORT_FAIL:-}" = "${2:-}" ]; then
+  exit 42
+fi
+STUB
+
+cat > "$tmp/sudo" <<'STUB'
+#!/bin/sh
+exec "$@"
+STUB
+
+chmod +x "$tmp/uname" "$tmp/sysctl" "$tmp/port" "$tmp/sudo"
+
+export PATH="$tmp:$PATH"
+export DOTFILES_GROUPS=work
+export PORT_LOG="$tmp/ports.log"
+
+bash "$root/macports/install.sh"
+
+grep -F -x "install atuin" "$PORT_LOG" >/dev/null
+grep -F -x "install php" "$PORT_LOG" >/dev/null
+if grep -F "install composer" "$PORT_LOG" >/dev/null; then
+  echo "Composer should remain a documented manual exception" >&2
+  exit 1
+fi
+
+: > "$PORT_LOG"
+if PORT_FAIL=php bash "$root/macports/install.sh"; then
+  echo "Expected a failed port install to return non-zero" >&2
+  exit 1
+fi
+
+echo "MacPorts installer tests passed."
