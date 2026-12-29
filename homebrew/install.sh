@@ -7,6 +7,8 @@
 #
 # Homebrew is selected only on Apple Silicon by the shared platform detector.
 
+set -e
+
 root="$(cd "$(dirname "$0")/.." && pwd -P)"
 
 # shellcheck source=script/lib/platform.sh
