@@ -38,7 +38,7 @@ for brewfile in "$root"/Brewfile "$root"/Brewfile.*; do
     mapped="$(awk -v formula="$formula" '$1 == "#" && $2 == "@map" { split($3, pair, "="); if (pair[1] == formula) { print pair[2]; exit } }' "$portsfile")"
     expected="${mapped:-$formula}"
 
-    if awk '$1 !~ /^#/ && NF { print $1 }' "$portsfile" | grep -F -x -q "$expected"; then
+    if awk -v expected="$expected" '$1 !~ /^#/ && $1 == expected { found=1 } END { exit !found }' "$portsfile"; then
       checked=$((checked + 1))
     elif awk -v formula="$formula" '$1 == "#" && $2 == "@skip" && $3 == formula { found=1 } END { exit !found }' "$portsfile"; then
       echo "Documented Intel exception: $formula (${portsfile##*/})"
