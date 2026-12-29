@@ -16,12 +16,10 @@ echo ''
 # shellcheck disable=SC1091
 source "$DOTFILES_ROOT/script/lib/output.sh"
 
-# Arch detection plus the group helpers (the Intel dependency branch needs both).
-if [ -f "$DOTFILES_ROOT/script/lib/legacy-intel.sh" ]; then
-  # shellcheck source=script/lib/legacy-intel.sh
-  # shellcheck disable=SC1091
-  source "$DOTFILES_ROOT/script/lib/legacy-intel.sh"
-fi
+# Shared platform detection is POSIX syntax and can also be sourced by Zsh.
+# shellcheck source=script/lib/platform.sh
+# shellcheck disable=SC1091
+source "$DOTFILES_ROOT/script/lib/platform.sh"
 
 if [ -f "$DOTFILES_ROOT/script/lib/groups.sh" ]; then
   # shellcheck source=script/lib/groups.sh
@@ -243,25 +241,17 @@ then
   fi
 
   info "installing dependencies"
-  if [ "${DOTFILES_LEGACY_INTEL:-0}" = "1" ] && ! command -v port >/dev/null 2>&1; then
-    info "MacPorts is not installed. Install it, then re-run bootstrap:"
-    info "  1. Download and install MacPorts: https://www.macports.org/install.php"
-    info "  2. Re-run script/bootstrap (it installs the Portsfile and the selected group)"
-    info "  3. composer: official phar into ~/.local/bin (https://getcomposer.org/download/)"
-    info "  4. op: 1Password CLI standalone from https://developer.1password.com/docs/cli/"
-    info "  5. GUI apps: install the cask entries listed below by hand"
-    print_cask_checklist
+  # The selected manager owns package setup. If MacPorts is missing, its
+  # installer prints the manual prerequisite steps and topic installers still run.
+  if source bin/dot | while read -r data; do info "$data"; done
+  then
+    success "dependencies installed"
   else
-    # shellcheck disable=SC1091 # bin/dot is linted on its own; staged runs exclude it from shellcheck's input
-    if source bin/dot | while read -r data; do info "$data"; done
-    then
-      success "dependencies installed"
-    else
-      fail "error installing dependencies"
-    fi
-    if [ "${DOTFILES_LEGACY_INTEL:-0}" = "1" ]; then
-      print_cask_checklist
-    fi
+    fail "error installing dependencies"
+  fi
+
+  if [ "$DOTFILES_PACKAGE_MANAGER" = "macports" ]; then
+    print_cask_checklist
   fi
 fi
 
