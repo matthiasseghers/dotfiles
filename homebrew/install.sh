@@ -23,7 +23,7 @@ if ! command -v brew >/dev/null 2>&1
 then
   echo "  Installing Homebrew for you."
 
-  # Install the correct homebrew for each OS type
+  # Load the Apple Silicon Homebrew installation into this process.
   /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
 
   # Make brew usable in this process (the installer does not touch the PATH)
