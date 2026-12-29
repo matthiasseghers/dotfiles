@@ -44,6 +44,12 @@ jobs:
       - name: Check for duplicate aliases
         run: ./script/check-aliases
 
+      - name: Platform and package-list checks
+        run: |
+          bash script/test-platform
+          bash script/check-portsfile
+          bash -n script/lib/platform.sh script/install bin/dot homebrew/install.sh homebrew/update.sh macports/install.sh macports/update.sh script/check-portsfile
+
       - name: Check for dangerous symlink targets
         run: ./script/check-symlinks
 
