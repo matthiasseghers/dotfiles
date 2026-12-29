@@ -20,12 +20,14 @@ Personal dotfiles for a Python development environment on macOS (PHP tooling liv
 
 ### Intel Macs
 
-Homebrew stopped Intel bottle builds, so a legacy Intel Mac has no brew install: MacPorts owns the CLI tools listed in [`Portsfile`](Portsfile), while the Brewfiles stay the app/cask source of truth. `dot` runs the port updates and installs any new `Portsfile` entries.
+This setup intentionally uses **Homebrew on Apple Silicon** and **MacPorts on legacy Intel**. Shared scripts select the package manager through `script/lib/platform.sh`; manager-specific install and update commands live under `homebrew/` and `macports/`. The topic-based configuration remains independent of that choice.
 
-- **Wiped Intel Mac**: install MacPorts from [macports.org](https://www.macports.org/install.php), run `dot`, then add what the Portsfile cannot carry: `composer` (official phar into `~/.local/bin`), the 1Password CLI (`op`, standalone) and the GUI apps (`script/bootstrap` prints the cask checklist).
-- `spaceman-diff` has no port, so its git image-diff driver errors on Intel - accepted. `Portsfile` mirrors the shared `Brewfile` by hand with no automated checker, so glance at it when adding or removing a brew formula on Apple Silicon.
+- **Fresh Intel Mac**: install Apple's Command Line Tools (`xcode-select --install`), install MacPorts using its [official macOS installer](https://www.macports.org/install.php), open a new terminal, then run `dot`. MacPorts itself is a manual prerequisite; `dot` updates it and installs the packages from `Portsfile` and any selected `Portsfile.<group>` using normal `sudo` prompts.
+- MacPorts does not provide Homebrew casks. `script/bootstrap` prints the cask entries from the shared Brewfiles and selected group for manual GUI-app installation.
+- The Intel work group installs PHP from `Portsfile.work`; install Composer separately using the [official PHAR instructions](https://getcomposer.org/download/) into `~/.local/bin`. `marp-cli` is a documented npm exception; `spaceman-diff` is an optional tool without a suitable MacPorts port.
+- Maintain `Portsfile` alongside shared formulae in `Brewfile`, and `Portsfile.<group>` alongside `Brewfile.<group>`. `bash script/check-portsfile` checks that every Brewfile formula has a MacPorts equivalent or a documented `@skip` exception; use `@map` when the MacPorts port has a different name. It reports drift rather than trying to synchronize package managers automatically.
 
-CI runs lint and smoke checks on every push (including an Intel macOS runner) and a clean `brew bundle` install on an Apple Silicon runner monthly (`.github/workflows/`) - proof the repo is coherent, not that it fits your machine.
+CI runs platform-detection tests and the Brewfile/Portsfile coverage check, plus macOS smoke checks on Apple Silicon and Intel runners. The full Homebrew bundle install remains an Apple Silicon test. CI verifies the scripted paths; it does not replace testing on the actual machines.
 
 ## stack
 
@@ -42,7 +44,7 @@ CI runs lint and smoke checks on every push (including an Intel macOS runner) an
 ## install
 
 > [!IMPORTANT]
-> **On an Intel Mac?** No brew here - see [Intel Macs](#intel-macs); the rest of this section assumes Apple Silicon.
+> **On an Intel Mac?** Use MacPorts for CLI tools and install GUI apps manually - see [Intel Macs](#intel-macs).
 
 ```sh
 git clone https://github.com/matthiasseghers/dotfiles.git ~/dotfiles
@@ -52,7 +54,7 @@ ${EDITOR:-vi} ~/.localgroups
 script/bootstrap
 ```
 
-Create `~/.localgroups` **before** the first bootstrap: it tells `script/install` which app group this machine wants, so the shared `Brewfile` and that group's `Brewfile.<group>` install in one pass. Leave it with no active line for shared apps only.
+Create `~/.localgroups` **before** the first bootstrap: it tells `script/install` which app group this machine wants. Apple Silicon installs the shared `Brewfile` and that group's `Brewfile.<group>`; Intel installs `Portsfile` and the matching `Portsfile.<group>`. Leave it with no active line for shared packages only.
 
 > **Fresh Mac**: a new Mac has no `git` yet. Running `git clone` triggers the Xcode Command Line Tools install prompt - accept it, wait for the install to finish, then re-run the clone. The repo can be cloned anywhere - `$ZSH` is resolved dynamically from the symlink.
 
@@ -83,7 +85,7 @@ Create `~/.localgroups` **before** the first bootstrap: it tells `script/install
 
 ## staying up to date
 
-Run `dot` periodically (it's on your `$PATH` via `bin/`). It pulls the dotfiles repo (skipped if you have uncommitted changes **or if the remote is HTTPS** - see [install](#install)), updates the package manager (Apple Silicon: `brew update && brew upgrade --no-ask`; Intel: `sudo port selfupdate && sudo port upgrade outdated`, sudo prompts expected) and installs anything new from the `Brewfile` and the group selected in `~/.localgroups` (`Portsfile` on Intel), plus the `topic/install.sh` scripts. `dot -e` opens the dotfiles directory in your editor.
+Run `dot` periodically (it's on your `$PATH` via `bin/`). It pulls the dotfiles repo (skipped if you have uncommitted changes **or if the remote is HTTPS** - see [install](#install)), updates the selected package manager (Homebrew on Apple Silicon; `sudo port selfupdate && sudo port upgrade outdated` on Intel, with normal sudo prompts) and installs anything new from the `Brewfile` and selected `Brewfile.<group>`, or `Portsfile` and selected `Portsfile.<group>` on Intel, plus the topic `install.sh` scripts. `dot -e` opens the dotfiles directory in your editor.
 
 ## app groups
 
@@ -98,7 +100,7 @@ Apps are split across plain Brewfiles - one shared file every Mac gets, plus one
 Pick your group per machine in `~/.localgroups` (names, space- or comma-separated; all uncommented lines combine) - a single `work` is enough. `system/localgroups.example` is a commented template.
 
 - **Lifecycle**: no active line (no file, empty file, everything commented) installs the shared `Brewfile` only; adding a group later is "edit the file, run `dot`"; **nothing is ever uninstalled automatically**, so removing an app from a Brewfile leaves it on disk. Typos in the selection are reported by `dot` (via `script/install`) and `dot-doctor` before anything is installed. `DOTFILES_GROUPS="work" dot` overrides one run (CI uses it)
-- **New group**: create `Brewfile.<name>` in the repo root and it exists immediately. Each app appears in exactly one file, enforced by the `no-duplicate-brewfile-entries` pre-commit hook, and taps sit in the same file as the formulae/casks that need them
+- **New group**: create `Brewfile.<name>` in the repo root; add `Portsfile.<name>` when that group needs Intel CLI packages. Each app appears in exactly one Brewfile, enforced by the `no-duplicate-brewfile-entries` pre-commit hook, and taps sit in the same file as the formulae/casks that need them
 
 ## machine-specific config
 
