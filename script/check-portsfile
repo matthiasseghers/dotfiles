@@ -26,7 +26,8 @@ for brewfile in "$root"/Brewfile "$root"/Brewfile.*; do
   portsfile="$root/Portsfile$suffix"
   formulas="$(sed -nE "s/^[[:space:]]*brew[[:space:]]+['\"]([^'\"]+)['\"].*/\1/p" "$brewfile" | sort -u)"
   [ -n "$formulas" ] || continue
-  expected_ports=""
+  expected_ports="
+"
 
   if [ ! -f "$portsfile" ]; then
     echo "Missing $portsfile for formulas in ${brewfile##*/}" >&2
