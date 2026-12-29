@@ -15,7 +15,7 @@ alias hidefiles='defaults write com.apple.finder AppleShowAllFiles NO && killall
 brewup() {
   case "${DOTFILES_PACKAGE_MANAGER:-none}" in
     macports)
-      "$ZSH/macports/update.sh"
+      bash "$ZSH/macports/update.sh"
       ;;
     homebrew)
       brew update && brew upgrade && brew cleanup
