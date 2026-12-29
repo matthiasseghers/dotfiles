@@ -75,4 +75,4 @@ if [ "$failed" -ne 0 ]; then
   exit 1
 fi
 
-echo "MacPorts package coverage OK: $checked mapped packages, $skipped documented exceptions."
+echo "MacPorts package coverage OK: $checked matched packages, $skipped documented exceptions."
