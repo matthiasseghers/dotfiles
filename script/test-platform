@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+#
+# Exercise shared platform detection with stubbed uname/sysctl commands.
+
+set -euo pipefail
+root="$(cd "$(dirname "$0")/.." && pwd -P)"
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+
+cat > "$tmp/uname" <<'STUB'
+#!/bin/sh
+if [ "${1:-}" = "-m" ]; then
+  printf '%s\n' "${TEST_ARCH:-x86_64}"
+else
+  printf '%s\n' "${TEST_UNAME:-Darwin}"
+fi
+STUB
+
+cat > "$tmp/sysctl" <<'STUB'
+#!/bin/sh
+printf '%s\n' "${TEST_ARM64:-0}"
+STUB
+chmod +x "$tmp/uname" "$tmp/sysctl"
+
+detect() {
+  PATH="$tmp:$PATH" TEST_UNAME="$1" TEST_ARM64="$2" TEST_ARCH="$3" DOTFILES_PKG_PREFIX="${4:-}" \
+    /bin/bash -c '. "$1"; printf "%s|%s|%s|%s\n" "$DOTFILES_PLATFORM" "$DOTFILES_ARCH" "$DOTFILES_PACKAGE_MANAGER" "$DOTFILES_PKG_PREFIX"' \
+    _ "$root/script/lib/platform.sh"
+}
+
+assert_equals() {
+  if [ "$1" != "$2" ]; then
+    echo "Expected '$2', got '$1'" >&2
+    exit 1
+  fi
+}
+
+assert_equals "$(detect Darwin 1 arm64)" "macos|arm64|homebrew|/opt/homebrew"
+assert_equals "$(detect Darwin 0 x86_64)" "macos|x86_64|macports|/opt/local"
+assert_equals "$(detect Darwin 0 x86_64 /custom/prefix)" "macos|x86_64|macports|/custom/prefix"
+assert_equals "$(detect Linux 0 x86_64)" "linux|x86_64|none|"
+
+detect_zsh() {
+  PATH="$tmp:$PATH" TEST_UNAME="$1" TEST_ARM64="$2" TEST_ARCH="$3" DOTFILES_PKG_PREFIX="${4:-}" \
+    /bin/zsh -c '. "$1"; print -r -- "$DOTFILES_PLATFORM|$DOTFILES_ARCH|$DOTFILES_PACKAGE_MANAGER|$DOTFILES_PKG_PREFIX"' \
+    _ "$root/script/lib/platform.sh"
+}
+
+assert_equals "$(detect_zsh Darwin 1 arm64)" "macos|arm64|homebrew|/opt/homebrew"
+assert_equals "$(detect_zsh Darwin 0 x86_64)" "macos|x86_64|macports|/opt/local"
+
+echo "Platform detection tests passed."

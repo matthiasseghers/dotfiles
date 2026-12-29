@@ -44,12 +44,10 @@ export ZSH
 DOTFILES_ROOT="$ZSH"
 export DOTFILES_ROOT
 
-# Arch detection + the Portsfile installer; a missing file disables Intel support.
-if [ -f "$DOTFILES_ROOT/script/lib/legacy-intel.sh" ]; then
-  # shellcheck source=script/lib/legacy-intel.sh
-  # shellcheck disable=SC1091
-  . "$DOTFILES_ROOT/script/lib/legacy-intel.sh"
-fi
+# Shared platform detection (POSIX syntax; also sourced by Zsh startup).
+# shellcheck source=script/lib/platform.sh
+# shellcheck disable=SC1091
+. "$DOTFILES_ROOT/script/lib/platform.sh"
 
 # Update dotfiles themselves
 remote_url="$(git -C "$ZSH" remote get-url origin 2>/dev/null || true)"
@@ -74,41 +72,22 @@ case "$remote_url" in
 		;;
 esac
 
-if [ "${DOTFILES_LEGACY_INTEL:-0}" = "1" ]; then
-  # Legacy Intel: Homebrew no longer builds bottles, so MacPorts owns the CLI
-  # tools. Only the updates live here: script/install runs the Portsfile
-  # install, and calling it in both places installed every port twice.
-  # No exit here: script/bootstrap sources this file inside a pipe.
-  if command -v port >/dev/null 2>&1; then
-    echo "› port selfupdate"
-    sudo port selfupdate
-
-    echo "› port upgrade outdated"
-    sudo port upgrade outdated
-  else
-    echo "› MacPorts not installed - install it from https://www.macports.org/install.php and re-run dot"
-  fi
-else
-  # Install homebrew
-  "$ZSH"/homebrew/install.sh 2>&1
-
-  # install.sh runs in a child process, so its shellenv eval does not reach us.
-  # If brew is still not on PATH, load it for this process (Apple Silicon first).
-  if ! command -v brew >/dev/null 2>&1; then
-    if [ -x /opt/homebrew/bin/brew ]; then
-      eval "$(/opt/homebrew/bin/brew shellenv)"
-    elif [ -x /usr/local/bin/brew ]; then
-      eval "$(/usr/local/bin/brew shellenv)"
-    fi
-  fi
-
-  # Upgrade homebrew
-  echo "› brew update"
-  brew update
-
-  echo "› brew upgrade"
-  brew upgrade --no-ask
-fi
+case "$DOTFILES_PACKAGE_MANAGER" in
+  macports)
+    bash "$DOTFILES_ROOT/macports/update.sh"
+    ;;
+  homebrew)
+    "$DOTFILES_ROOT/homebrew/install.sh"
+    # shellcheck source=homebrew/env.sh
+    # shellcheck disable=SC1091
+    . "$DOTFILES_ROOT/homebrew/env.sh"
+    dotfiles_brew_shellenv
+    bash "$DOTFILES_ROOT/homebrew/update.sh"
+    ;;
+  *)
+    echo "› no supported macOS package manager detected; package updates skipped"
+    ;;
+esac
 
 # Install software
 echo "› script/install"

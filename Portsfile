@@ -1,7 +1,15 @@
-# MacPorts ports for legacy Intel Macs — mirror of the shared Brewfile
-# formulae. When you add/remove a brew formula on silicon, glance here too.
-# Names verified against ports.macports.org Tahoe x86_64 archives, 2026-10-27;
-# fastfetch, parallel and witr re-verified 2026-11-09.
+# Shared MacPorts ports for legacy Intel Macs.
+# Keep this list aligned with formulae in Brewfile; group-specific formulae
+# belong in Portsfile.<group> (for example, Portsfile.work).
+#
+# The annotations below are checked by script/check-portsfile:
+# @map imagemagick=ImageMagick
+# @skip marp-cli - Install with npm on Intel (npm install -g @marp-team/marp-cli).
+# @skip spaceman-diff - No suitable MacPorts port; optional image-diff driver.
+#
+# Package names verified against the MacPorts ports tree; check availability
+# again when changing this list.
+
 atuin
 fzf
 starship
@@ -25,13 +33,9 @@ witr
 ImageMagick
 cloudflared
 ctop
-git-delta        # brew name: delta
-opencode         # brew name: opencode (homebrew-core)
-# no Tahoe archive yet, cheap source builds (seconds–minutes):
+git-delta
+opencode
 eza
 grc
 mackup
 yt-dlp
-# NOT here: composer (no port — official phar into ~/.local/bin),
-#           marp-cli (no port — npm install -g @marp-team/marp-cli),
-#           spaceman-diff (no port — dropped on Intel)

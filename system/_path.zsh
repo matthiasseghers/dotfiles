@@ -1,4 +1,4 @@
-# Package binaries come first via homebrew/path.zsh, which puts the detected
+# Package binaries come first via packages/path.zsh, which puts the detected
 # prefix's bin (and sbin) at the front.
 # (No ./bin: a relative entry is inherited from holman and shadows commands
 # with whatever the current directory holds; $ZSH/bin already covers repo tools.)

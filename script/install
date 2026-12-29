@@ -1,28 +1,21 @@
 #!/usr/bin/env bash
 #
-# Run all dotfiles installers.
+# Run the selected package-manager installer, then all topic installers.
 
 set -e
 
-cd "$(dirname "$0")"/..  
-
-# App groups (Brewfile.<group>) - see README "app groups".
+cd "$(dirname "$0")/.."
 DOTFILES_ROOT="$(pwd -P)"
+export DOTFILES_ROOT
+
+# shellcheck source=script/lib/platform.sh
+# shellcheck disable=SC1091
+source "$DOTFILES_ROOT/script/lib/platform.sh"
+
+# App groups (Brewfile.<group> / Portsfile.<group>) - see README "app groups".
 # shellcheck source=script/lib/groups.sh
 # shellcheck disable=SC1091
 source "$DOTFILES_ROOT/script/lib/groups.sh"
-
-# Intel Macs install ports instead of Brewfile formulae.
-if [ -f "$DOTFILES_ROOT/script/lib/legacy-intel.sh" ]; then
-  # shellcheck source=script/lib/legacy-intel.sh
-  # shellcheck disable=SC1091
-  source "$DOTFILES_ROOT/script/lib/legacy-intel.sh"
-fi
-
-# Homebrew on PATH for the current process (a stale shell or a direct run).
-# shellcheck source=script/lib/brew-env.sh
-# shellcheck disable=SC1091
-source "$DOTFILES_ROOT/script/lib/brew-env.sh"
 
 available="$(dotfiles_available_groups_line)"
 requested="$(dotfiles_requested_groups)"
@@ -33,43 +26,50 @@ if [ -n "$unknown" ]; then
   if [ "$(dotfiles_groups_source)" = env ]; then
     while IFS= read -r g; do
       echo "Unknown group '$g' in \$DOTFILES_GROUPS. Available: $available" >&2
-    done <<<"$unknown"
+    done <<< "$unknown"
   else
     while IFS= read -r g; do
       echo "Unknown group '$g' in ~/.localgroups. Available: $available" >&2
-    done <<<"$unknown"
+    done <<< "$unknown"
   fi
   exit 1
 fi
 
 if [ -z "$requested" ]; then
-  echo "› no app group selected - installing shared apps only (available: $available; create ~/.localgroups to install one)"
+  echo "› no app group selected - installing shared packages only (available: $available; create ~/.localgroups to select one)"
 fi
 
-if [ "${DOTFILES_LEGACY_INTEL:-0}" = "1" ]; then
-  # A CI smoke runner can be Intel without MacPorts: skip the ports, say so,
-  # and still reach the per-topic installers below (ssh/install.sh and friends).
-  if command -v port >/dev/null 2>&1; then
-    dotfiles_intel_install_ports
-  else
-    echo "› MacPorts not installed - ports skipped; install it from https://www.macports.org/install.php, then re-run script/install"
-  fi
-else
-  dotfiles_brew_shellenv
+case "$DOTFILES_PACKAGE_MANAGER" in
+  homebrew)
+    "$DOTFILES_ROOT/homebrew/install.sh"
+    # shellcheck source=homebrew/env.sh
+    # shellcheck disable=SC1091
+    source "$DOTFILES_ROOT/homebrew/env.sh"
+    dotfiles_brew_shellenv
 
-  echo "› brew bundle"
-  brew bundle --verbose --no-upgrade --file=Brewfile < /dev/null
+    echo "› brew bundle"
+    brew bundle --verbose --no-upgrade --file="$DOTFILES_ROOT/Brewfile" < /dev/null
 
-  # brew bundle's children must not inherit this loop's stdin, or they eat the remaining groups.
-  while IFS= read -r g; do
-    [ -n "$g" ] || continue
-    echo "› brew bundle (group: $g)"
-    brew bundle --verbose --no-upgrade --file="Brewfile.$g" < /dev/null
-  done <<<"$requested"
-fi
+    # Brew bundle's children must not inherit this loop's stdin.
+    while IFS= read -r group; do
+      [ -n "$group" ] || continue
+      echo "› brew bundle (group: $group)"
+      brew bundle --verbose --no-upgrade --file="$DOTFILES_ROOT/Brewfile.$group" < /dev/null
+    done <<< "$requested"
+    ;;
+  macports)
+    bash "$DOTFILES_ROOT/macports/install.sh"
+    ;;
+  *)
+    echo "› no supported macOS package manager detected; package installation skipped"
+    ;;
+esac
 
-# find the installers and run them iteratively
-find . -maxdepth 2 -name .git -prune -o -name install.sh -type f -print | sort | while IFS= read -r installer; do
-  echo "› $installer"
-  "$installer"
-done
+# Package-manager installers are explicit above. Keep this discovery for
+# Holman-style topic installers only.
+find . -maxdepth 2 -name .git -prune -o -path './homebrew' -prune -o -path './macports' -prune -o -name install.sh -type f -print |
+  sort |
+  while IFS= read -r installer; do
+    echo "› $installer"
+    "$installer"
+  done

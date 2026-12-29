@@ -11,13 +11,20 @@ alias cleanup='find . -name "*.DS_Store" -delete && echo "Cleaned .DS_Store file
 alias showfiles='defaults write com.apple.finder AppleShowAllFiles YES && killall Finder'
 alias hidefiles='defaults write com.apple.finder AppleShowAllFiles NO && killall Finder'
 
-# Update all packages (MacPorts on legacy Intel, Homebrew everywhere else)
+# Update all packages using the selected package manager.
 brewup() {
-  if [[ "${DOTFILES_PKG_PREFIX:-}" == "/opt/local" ]]; then
-    sudo port selfupdate && sudo port upgrade outdated
-  else
-    brew update && brew upgrade && brew cleanup
-  fi
+  case "${DOTFILES_PACKAGE_MANAGER:-none}" in
+    macports)
+      bash "$ZSH/macports/update.sh"
+      ;;
+    homebrew)
+      brew update && brew upgrade && brew cleanup
+      ;;
+    *)
+      echo "No supported package manager is configured."
+      return 1
+      ;;
+  esac
 }
 
 # Toggle SSH (remote login)
