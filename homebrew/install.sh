@@ -5,18 +5,16 @@
 # This installs some of the common dependencies needed (or at least desired)
 # using Homebrew.
 #
-# Legacy Intel: Homebrew is gone on those machines, so this exits immediately.
+# Homebrew is selected only on Apple Silicon by the shared platform detector.
 
 root="$(cd "$(dirname "$0")/.." && pwd -P)"
 
-if [ -f "$root/script/lib/legacy-intel.sh" ]; then
-  # shellcheck source=script/lib/legacy-intel.sh
-  # shellcheck disable=SC1091
-  . "$root/script/lib/legacy-intel.sh"
-fi
+# shellcheck source=script/lib/platform.sh
+# shellcheck disable=SC1091
+. "$root/script/lib/platform.sh"
 
-if [ "${DOTFILES_LEGACY_INTEL:-0}" = "1" ]; then
-  echo "› legacy Intel - Homebrew skipped (MacPorts owns the CLI tools)"
+if [ "$DOTFILES_PACKAGE_MANAGER" != "homebrew" ]; then
+  echo "› Homebrew skipped (selected package manager: $DOTFILES_PACKAGE_MANAGER)"
   exit 0
 fi
 
