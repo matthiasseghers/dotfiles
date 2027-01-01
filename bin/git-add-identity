@@ -291,6 +291,13 @@ managed_ssh_key_path() {
   printf '%s' "$path"
 }
 
+# shellcheck disable=SC2088  # literal ~/ in core.sshCommand syntax
+ssh_key_path_valid_for_command() {
+  local path="$1"
+  [[ "$path" == /* || "$path" == '~/'* ]] || return 1
+  [[ "$path" =~ ^~?[A-Za-z0-9._/@:+-]+$ ]]
+}
+
 current_ssh_command() {
   git config --file "$1" --get core.sshCommand 2>/dev/null || true
 }
@@ -460,7 +467,7 @@ validate_public_key_path() {
   local entered="$1" path fp
   path="$(expand_tilde "$entered")"
   [[ "$path" == /* ]] || die "enter an absolute path or a ~/ path"
-  if [[ ! "$path" =~ ^[A-Za-z0-9._/@:+-]+$ ]]; then
+  if ! ssh_key_path_valid_for_command "$path"; then
     die "public key path contains spaces or shell characters: $entered"
   fi
   [[ "$path" == *.pub ]] || die "public key path must end in .pub: $entered"
@@ -561,6 +568,9 @@ select_ssh_key() {
             SSH_SELECTED_PATH="$(ssh_key_create_pub_file "$name" "$fp" "${SSH_KEYS_LINE[idx]}")" || die "could not create a public key file"
             printf 'Created %s for %s\n' "$(portable_path "$SSH_SELECTED_PATH")" "$name"
           fi
+          if ! ssh_key_path_valid_for_command "$SSH_SELECTED_PATH"; then
+            die "SSH key path contains spaces or shell characters: $(portable_path "$SSH_SELECTED_PATH")"
+          fi
           SSH_SELECTION_MODE="path"
           SSH_SELECTED_DISPLAY="$(portable_path "$SSH_SELECTED_PATH")"
           SSH_SELECTED_FP="$fp"
@@ -600,6 +610,9 @@ write_ssh_selection() {
       git config --file "$cfg_file" --unset-all core.sshCommand 2>/dev/null || true
       ;;
     path)
+      if ! ssh_key_path_valid_for_command "$SSH_SELECTED_PATH"; then
+        die "refusing to store an unsafe SSH key path: $SSH_SELECTED_PATH"
+      fi
       git config --file "$cfg_file" core.sshCommand "ssh -o IdentitiesOnly=yes -i $SSH_SELECTED_DISPLAY"
       ;;
     *)

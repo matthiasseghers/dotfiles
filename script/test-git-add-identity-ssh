@@ -3,7 +3,7 @@
 # Exercise the SSH key picker in bin/git-add-identity with a fake agent:
 # names/filenames/fingerprints, canonical file reuse, creating missing files,
 # rotation, shared-key warnings, custom sshCommand preservation, path input,
-# unavailable agent and remove never deleting key files.
+# unavailable agent, unsafe selected paths and remove never deleting key files.
 
 set -euo pipefail
 
@@ -63,6 +63,7 @@ WORK_EMAIL="work${AT}example.test"
 SHARED_EMAIL="shared${AT}example.test"
 OUTSIDE_EMAIL="outside${AT}example.test"
 NONE_EMAIL="none${AT}example.test"
+UNSAFE_EMAIL="unsafe${AT}example.test"
 
 ssh-keygen -q -t ed25519 -N '' -f "$tmp/keys/personal" -C 'GitHub Personal (matthiasseghers)'
 ssh-keygen -q -t ed25519 -N '' -f "$tmp/keys/work" -C 'GitHub Work (mattsegh)'
@@ -165,5 +166,19 @@ printf 'y\n' | run remove work >/dev/null
 [[ ! -e "$HOME/.gitconfig-work" ]] || fail "remove kept the identity file"
 [[ -f "$HOME/.ssh/id_github_work_mattsegh.pub" ]] || fail "remove deleted the work SSH key file"
 [[ -f "$HOME/.ssh/id_personal_github.pub" ]] || fail "remove deleted the personal SSH key file"
+
+# 11. A key file whose name has spaces or shell characters cannot be stored
+# in core.sshCommand through the picker.
+mkdir -p "$HOME/Projects/Unsafe"
+cp "$tmp/keys/extra.pub" "$HOME/.ssh/id_unsafe name.pub"
+if printf '%s\n' 'unsafe' 'Unsafe Name' "$UNSAFE_EMAIL" "$HOME/Projects/Unsafe/" '3' |
+  run add >"$tmp/unsafe.out" 2>"$tmp/unsafe.err"; then
+  fail "picker should reject a key path with spaces or shell characters"
+fi
+grep -Fq 'spaces or shell characters' "$tmp/unsafe.err" || fail "unsafe key path error missing: $(cat "$tmp/unsafe.err")"
+[[ ! -e "$HOME/.gitconfig-unsafe" ]] || fail "unsafe key path created an identity config"
+if grep -Fq 'unsafe' "$HOME/.gitconfig.identities" 2>/dev/null; then
+  fail "unsafe key path added an identity rule"
+fi
 
 echo "git-add-identity SSH picker tests passed."

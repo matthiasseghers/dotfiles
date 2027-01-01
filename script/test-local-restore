@@ -2,7 +2,8 @@
 #
 # Exercise 1password/functions.zsh local-restore with a stubbed op CLI:
 # fresh restore, existing identical/same-key/unrelated files, conflicting files
-# stopping before writes, corrupt archive, failed download and temp cleanup.
+# stopping before writes, corrupt archive, failed download, option-like and
+# unlisted archive members, symlinks, nested wildcard paths, interrupt cleanup.
 
 set -euo pipefail
 
@@ -17,6 +18,10 @@ mkdir -p "$tmp/bin" "$tmp/keys" "$tmp/fixture/.ssh" "$tmp/fixture/.local/share/a
 cat > "$tmp/bin/op" <<'STUB'
 #!/bin/sh
 if [ "${1:-}" = "document" ] && [ "${2:-}" = "get" ]; then
+  if [ "${OP_SIGNAL:-0}" = "1" ]; then
+    kill -INT "$PPID"
+    exit 1
+  fi
   if [ "${OP_FAIL:-0}" = "1" ]; then
     printf 'op document get failed\n' >&2
     exit 1
@@ -58,6 +63,7 @@ run_restore() {
   local home="$1" title="$2"
   env HOME="$home" PATH="$tmp/bin:$PATH" TMPDIR="$tmp/tmpdir" \
     FAKE_ARCHIVE="$FAKE_ARCHIVE" DOTFILES_BACKUP_NAME="$title" OP_FAIL="${OP_FAIL:-0}" \
+    OP_SIGNAL="${OP_SIGNAL:-0}" \
     zsh -c 'source "$1/1password/functions.zsh" || exit 1; local-restore "$2"' _ "$root" "$title"
 }
 
@@ -138,6 +144,80 @@ if out="$(OP_FAIL=1 run_restore "$home_f" 'dotfiles: test' 2>&1)"; then
 fi
 case "$out" in *"could not download"*) ;; *) fail "download failure error missing: $out" ;; esac
 [[ ! -e "$home_f/.localrc" ]] || fail "restore wrote files after a failed download"
+
+saved_archive="$FAKE_ARCHIVE"
+
+# 6. An option-like archive member must never be interpreted by tar.
+export MARKER="$tmp/pwned"
+cat > "$tmp/pwn.sh" <<'STUB'
+#!/bin/sh
+printf 'pwned\n' > "$MARKER"
+exit 1
+STUB
+chmod +x "$tmp/pwn.sh"
+tar -czf "$tmp/option.tgz" -s ",^\.localrc$,--use-compress-program=$tmp/pwn.sh," -C "$tmp/fixture" .localrc
+FAKE_ARCHIVE="$tmp/option.tgz"
+home_g="$tmp/home-g"
+mkdir -p "$home_g"
+if out="$(run_restore "$home_g" 'dotfiles: test' 2>&1)"; then
+  fail "restore should reject an option-like archive member"
+fi
+[[ ! -e "$MARKER" ]] || fail "restore executed a tar option from a filename"
+[[ ! -e "$home_g/.localrc" ]] || fail "restore wrote a file from an option-like archive"
+case "$out" in *"unsafe or unreadable"*) ;; *) fail "option entry rejection missing: $out" ;; esac
+
+# 7. A file outside the machine-local manifest is refused, and nothing is restored.
+mkdir -p "$tmp/fixture-unlisted"
+cp "$tmp/fixture/.localrc" "$tmp/fixture-unlisted/.localrc"
+printf 'export EVIL=1\n' > "$tmp/fixture-unlisted/.zshenv"
+tar -czf "$tmp/unlisted.tgz" -C "$tmp/fixture-unlisted" .localrc .zshenv
+FAKE_ARCHIVE="$tmp/unlisted.tgz"
+home_h="$tmp/home-h"
+mkdir -p "$home_h"
+if out="$(run_restore "$home_h" 'dotfiles: test' 2>&1)"; then
+  fail "restore should reject an unlisted archive member"
+fi
+[[ ! -e "$home_h/.localrc" ]] || fail "restore wrote .localrc despite an unlisted member"
+[[ ! -e "$home_h/.zshenv" ]] || fail "restore wrote an unlisted .zshenv"
+case "$out" in *".zshenv"*) ;; *) fail "unlisted entry rejection did not name .zshenv: $out" ;; esac
+
+# 8. Symlink members are refused; only regular files may be restored.
+mkdir -p "$tmp/fixture-symlink"
+ln -s "$tmp/fixture/.localrc" "$tmp/fixture-symlink/.localrc"
+tar -czf "$tmp/symlink.tgz" -C "$tmp/fixture-symlink" .localrc
+FAKE_ARCHIVE="$tmp/symlink.tgz"
+home_i="$tmp/home-i"
+mkdir -p "$home_i"
+if out="$(run_restore "$home_i" 'dotfiles: test' 2>&1)"; then
+  fail "restore should reject a symlink archive member"
+fi
+[[ ! -e "$home_i/.localrc" && ! -L "$home_i/.localrc" ]] || fail "restore extracted a symlink"
+case "$out" in *"not regular files"*) ;; *) fail "symlink rejection missing: $out" ;; esac
+
+# 9. A wildcard must not match across a directory separator.
+mkdir -p "$tmp/fixture-nested/.ssh/nested"
+cp "$tmp/fixture/.localrc" "$tmp/fixture-nested/.localrc"
+cp "$tmp/keys/work.pub" "$tmp/fixture-nested/.ssh/nested/key.pub"
+tar -czf "$tmp/nested.tgz" -C "$tmp/fixture-nested" .localrc .ssh/nested/key.pub
+FAKE_ARCHIVE="$tmp/nested.tgz"
+home_j="$tmp/home-j"
+mkdir -p "$home_j"
+if out="$(run_restore "$home_j" 'dotfiles: test' 2>&1)"; then
+  fail "restore should reject a glob member crossing directories"
+fi
+[[ ! -e "$home_j/.ssh" ]] || fail "restore extracted a nested .ssh file"
+[[ ! -e "$home_j/.localrc" ]] || fail "restore wrote .localrc despite a nested glob member"
+case "$out" in *".ssh/nested/key.pub"*) ;; *) fail "nested glob rejection did not name the member: $out" ;; esac
+
+FAKE_ARCHIVE="$saved_archive"
+
+# 10. An interrupt during download returns non-zero and cleans up temp files.
+home_k="$tmp/home-k"
+mkdir -p "$home_k"
+if out="$(OP_SIGNAL=1 run_restore "$home_k" 'dotfiles: test' 2>&1)"; then
+  fail "interrupted local-restore should return non-zero"
+fi
+[[ ! -e "$home_k/.localrc" ]] || fail "interrupted restore wrote files"
 
 if find "$tmp/tmpdir" -mindepth 1 -print -quit | grep -q .; then
   fail "local-restore left temporary files behind"

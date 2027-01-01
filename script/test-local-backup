@@ -2,7 +2,7 @@
 #
 # Exercise 1password/functions.zsh local-backup with a stubbed op CLI:
 # successful archive contents, tar failure, corrupt archive, upload failure,
-# and the edit-vs-create path.
+# interrupt cleanup, and the edit-vs-create path.
 
 set -euo pipefail
 
@@ -32,6 +32,10 @@ case "$1" in
     exit "${OP_ITEM_EXIT:-1}"
     ;;
   document)
+    if [ "${OP_SIGNAL:-0}" = "1" ]; then
+      kill -INT "$PPID"
+      exit 1
+    fi
     if [ "${OP_DOCUMENT_FAIL:-0}" = "1" ]; then
       exit 1
     fi
@@ -124,6 +128,15 @@ if run_backup >/dev/null 2>"$tmp/upload.err"; then
 fi
 grep -Fq 'upload failed' "$tmp/upload.err" || fail "upload failure was not reported"
 unset OP_DOCUMENT_FAIL
+
+# 6. An interrupt during upload returns non-zero and cleans up the archive.
+rm -f "$OP_CAPTURE"
+export OP_SIGNAL=1
+if run_backup >/dev/null 2>"$tmp/interrupt.err"; then
+  fail "interrupted local-backup should return non-zero"
+fi
+unset OP_SIGNAL
+[ ! -e "$OP_CAPTURE" ] || fail "interrupted backup still reached op document"
 
 if find "$TMPDIR" -type f | grep -q .; then
   fail "temporary archive was left behind"
