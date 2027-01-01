@@ -1,0 +1,206 @@
+#!/usr/bin/env bash
+#
+# Exercise script/lib/ssh-keys.sh and bin/ssh-key-sync with a fake agent:
+# fingerprint grouping, duplicate files, dry-run, conflict-safe filenames,
+# fallback names and unavailable/empty/refused/timed-out agents.
+
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/.." && pwd -P)"
+tmp="$(cd "$(mktemp -d)" && pwd -P)"
+trap 'rm -rf "$tmp"' EXIT
+
+fail() { printf '%s\n' "$1" >&2; exit 1; }
+assert_equals() {
+  if [[ "$1" != "$2" ]]; then
+    printf "Expected '%s', got '%s'\n" "$2" "$1" >&2
+    exit 1
+  fi
+}
+
+mkdir -p "$tmp/bin" "$tmp/keys" "$tmp/home/.ssh"
+export HOME="$tmp/home"
+export PATH="$tmp/bin:$PATH"
+export FAKE_AGENT_SOCKET="$tmp/agent.sock"
+export FAKE_AGENT_KEYS_FILE="$tmp/agent-keys"
+export FAKE_AGENT_MODE=ok
+
+cat > "$tmp/bin/ssh" <<'STUB'
+#!/bin/sh
+if [ "${1:-}" = "-G" ]; then
+  printf 'identityagent %s\n' "$FAKE_AGENT_SOCKET"
+  exit 0
+fi
+exit 1
+STUB
+cat > "$tmp/bin/ssh-add" <<'STUB'
+#!/bin/sh
+if [ "${1:-}" != "-L" ]; then
+  exit 1
+fi
+case "${FAKE_AGENT_MODE:-ok}" in
+  ok)
+    cat "$FAKE_AGENT_KEYS_FILE"
+    exit 0
+    ;;
+  empty)
+    printf 'The agent has no identities.\n' >&2
+    exit 1
+    ;;
+  refused)
+    printf 'error fetching identities: agent refused operation\n' >&2
+    exit 1
+    ;;
+  unavailable)
+    printf 'Error connecting to agent: No such file or directory\n' >&2
+    exit 2
+    ;;
+  hang)
+    exec sleep 10
+    ;;
+  *)
+    exit 2
+    ;;
+esac
+STUB
+chmod +x "$tmp/bin/ssh" "$tmp/bin/ssh-add"
+
+ssh-keygen -q -t ed25519 -N '' -f "$tmp/keys/personal" -C 'GitHub Personal (matthiasseghers)'
+ssh-keygen -q -t ed25519 -N '' -f "$tmp/keys/work" -C 'GitHub Work (mattsegh)'
+ssh-keygen -q -t ed25519 -N '' -f "$tmp/keys/extra" -C 'Local Extra'
+personal_line="$(cat "$tmp/keys/personal.pub")"
+work_line="$(cat "$tmp/keys/work.pub")"
+extra_line="$(cat "$tmp/keys/extra.pub")"
+printf '%s\n%s\n' "$personal_line" "$work_line" > "$FAKE_AGENT_KEYS_FILE"
+
+# The personal key exists under two filenames, one with a different comment.
+awk '{print $1, $2, "Custom Personal"}' "$tmp/keys/personal.pub" > "$HOME/.ssh/dup_one.pub"
+cp "$tmp/keys/personal.pub" "$HOME/.ssh/dup_two.pub"
+cp "$tmp/keys/extra.pub" "$HOME/.ssh/local_extra.pub"
+printf 'not a public key\n' > "$HOME/.ssh/broken.pub"
+
+# shellcheck source=script/lib/ssh-keys.sh
+# shellcheck disable=SC1091
+source "$root/script/lib/ssh-keys.sh"
+fp_personal="$(ssh_key_fingerprint_file "$tmp/keys/personal.pub")"
+fp_work="$(ssh_key_fingerprint_file "$tmp/keys/work.pub")"
+fp_extra="$(ssh_key_fingerprint_file "$tmp/keys/extra.pub")"
+
+ssh_keys_discover
+assert_equals "$SSH_KEYS_AGENT_STATUS" "0"
+assert_equals "${#SSH_KEYS_FP[@]}" "3"
+
+idx_personal="$(ssh_keys_find_group "$fp_personal")"
+idx_work="$(ssh_keys_find_group "$fp_work")"
+idx_extra="$(ssh_keys_find_group "$fp_extra")"
+assert_equals "${SSH_KEYS_AGENT_FLAG[idx_personal]}" "1"
+assert_equals "${SSH_KEYS_NAME[idx_personal]}" "GitHub Personal (matthiasseghers)"
+assert_equals "${SSH_KEYS_AGENT_FLAG[idx_work]}" "1"
+assert_equals "${SSH_KEYS_FILES[idx_work]}" ""
+assert_equals "${SSH_KEYS_AGENT_FLAG[idx_extra]}" "0"
+assert_equals "${SSH_KEYS_NAME[idx_extra]}" "Local Extra"
+case "${SSH_KEYS_FILES[idx_personal]}" in
+  *dup_one.pub*dup_two.pub*|*dup_two.pub*dup_one.pub*) ;;
+  *) fail "duplicate personal files were not grouped by fingerprint" ;;
+esac
+case "${SSH_KEYS_FILES[idx_extra]}" in
+  *local_extra.pub*) ;;
+  *) fail "local-only key file was not discovered" ;;
+esac
+
+run_sync() {
+  local home="$1"
+  shift
+  env HOME="$home" /bin/bash "$root/bin/ssh-key-sync" "$@"
+}
+
+# 1. Fresh HOME: dry-run writes nothing; real run creates title-based names.
+home_a="$tmp/home-a"
+mkdir -p "$home_a"
+out="$(run_sync "$home_a" --dry-run)"
+case "$out" in *"would create"*) ;; *) fail "dry-run did not describe planned files" ;; esac
+[[ ! -e "$home_a/.ssh" ]] || fail "dry-run created ~/.ssh"
+out="$(run_sync "$home_a")"
+case "$out" in *"2 file(s) created, 0 reused"*) ;; *) fail "unexpected first sync output: $out" ;; esac
+[[ -f "$home_a/.ssh/id_github_personal_matthiasseghers.pub" ]] || fail "personal key file was not created"
+[[ -f "$home_a/.ssh/id_github_work_mattsegh.pub" ]] || fail "work key file was not created"
+cmp -s "$home_a/.ssh/id_github_personal_matthiasseghers.pub" "$tmp/keys/personal.pub" || fail "personal key content differs"
+out="$(run_sync "$home_a")"
+case "$out" in *"0 file(s) created, 2 reused"*) ;; *) fail "second sync should reuse both keys: $out" ;; esac
+
+# 2. Existing files with the same fingerprint are reused and kept untouched.
+home_b="$tmp/home-b"
+mkdir -p "$home_b/.ssh"
+awk '{print $1, $2, "Custom Personal"}' "$tmp/keys/personal.pub" > "$home_b/.ssh/whatever.pub"
+cp "$tmp/keys/personal.pub" "$home_b/.ssh/second_personal.pub"
+cp "$tmp/keys/extra.pub" "$home_b/.ssh/keep_me.pub"
+before_whatever="$(cat "$home_b/.ssh/whatever.pub")"
+out="$(run_sync "$home_b")"
+[[ ! -e "$home_b/.ssh/id_github_personal_matthiasseghers.pub" ]] || fail "sync created a duplicate of an existing fingerprint"
+[[ -f "$home_b/.ssh/id_github_work_mattsegh.pub" ]] || fail "sync did not create the missing work key"
+case "$out" in
+  *"GitHub Personal (matthiasseghers): already present"*"whatever.pub"*) ;;
+  *) fail "sync did not reuse the existing personal file: $out" ;;
+esac
+case "$out" in
+  *"second_personal.pub"*) ;;
+  *) fail "sync did not list every matching local filename: $out" ;;
+esac
+assert_equals "$(cat "$home_b/.ssh/whatever.pub")" "$before_whatever"
+[[ -f "$home_b/.ssh/keep_me.pub" ]] || fail "sync deleted an unrelated local public key"
+
+# 3. A file with the desired name but a different key is never overwritten.
+home_c="$tmp/home-c"
+mkdir -p "$home_c/.ssh"
+cp "$tmp/keys/extra.pub" "$home_c/.ssh/id_github_work_mattsegh.pub"
+before_conflict="$(cat "$home_c/.ssh/id_github_work_mattsegh.pub")"
+run_sync "$home_c" >/dev/null
+[[ -f "$home_c/.ssh/id_github_work_mattsegh_2.pub" ]] || fail "sync did not choose a free filename on conflict"
+assert_equals "$(cat "$home_c/.ssh/id_github_work_mattsegh.pub")" "$before_conflict"
+cmp -s "$home_c/.ssh/id_github_work_mattsegh_2.pub" "$tmp/keys/work.pub" || fail "conflict fallback file has the wrong key"
+
+# 4. A key line without a comment gets a stable fingerprint-based filename.
+home_d="$tmp/home-d"
+awk '{print $1, $2}' "$tmp/keys/extra.pub" > "$tmp/agent-nocomment"
+FAKE_AGENT_KEYS_FILE="$tmp/agent-nocomment"
+export FAKE_AGENT_KEYS_FILE
+run_sync "$home_d" >/dev/null
+count_named=0
+for f in "$home_d"/.ssh/id_ssh_*.pub; do
+  [ -e "$f" ] && count_named=$((count_named + 1))
+done
+assert_equals "$count_named" "1"
+export FAKE_AGENT_KEYS_FILE="$tmp/agent-keys"
+
+# 5. Agent unavailable, refused, empty and hung: fail safely with no writes.
+for mode in unavailable refused empty; do
+  home_err="$tmp/home-$mode"
+  mkdir -p "$home_err"
+  export FAKE_AGENT_MODE="$mode"
+  if out="$(run_sync "$home_err" 2>&1)"; then
+    fail "sync should fail when the agent is '$mode'"
+  fi
+  [[ ! -e "$home_err/.ssh" ]] || fail "sync wrote files when the agent was '$mode'"
+  case "$mode:$out" in
+    empty:*'offers no keys'*) ;;
+    unavailable:*'SSH agent unavailable'*|refused:*'SSH agent unavailable'*) ;;
+    *) fail "unexpected error for agent '$mode': $out" ;;
+  esac
+done
+
+home_hang="$tmp/home-hang"
+mkdir -p "$home_hang"
+export FAKE_AGENT_MODE=hang
+export DOTFILES_SSH_AGENT_TIMEOUT=1
+if out="$(run_sync "$home_hang" 2>&1)"; then
+  fail "sync should fail when the agent hangs"
+fi
+case "$out" in
+  *"timed out"*) ;;
+  *) fail "hanging agent was not reported as a timeout: $out" ;;
+esac
+[[ ! -e "$home_hang/.ssh" ]] || fail "sync wrote files when the agent was hanging"
+export FAKE_AGENT_MODE=ok
+unset DOTFILES_SSH_AGENT_TIMEOUT
+
+echo "SSH key discovery and sync tests passed."

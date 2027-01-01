@@ -1,0 +1,127 @@
+#!/usr/bin/env bash
+#
+# Create local ~/.ssh/*.pub files for public keys offered by the configured
+# SSH agent (1Password). Private keys are never requested, and existing files
+# are never overwritten or deleted.
+
+set -euo pipefail
+
+DOTFILES_ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
+# shellcheck source=script/lib/ssh-keys.sh
+# shellcheck disable=SC1091
+source "$DOTFILES_ROOT/script/lib/ssh-keys.sh"
+
+usage() {
+  cat <<'EOF'
+Usage: ssh-key-sync [--dry-run]
+
+Create local ~/.ssh/<name>.pub files for keys available through the configured
+SSH agent. Existing matching files are reused; nothing is overwritten or deleted.
+EOF
+}
+
+DRY_RUN=false
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -n|--dry-run)
+      DRY_RUN=true
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      usage >&2
+      exit 2
+      ;;
+  esac
+done
+
+# shellcheck disable=SC2088
+display_path() {
+  local p="$1"
+  case "$p" in
+    "$HOME"/*) printf '~/%s' "${p#"$HOME"/}" ;;
+    *) printf '%s' "$p" ;;
+  esac
+}
+
+ssh_keys_discover
+
+if [[ "$SSH_KEYS_AGENT_STATUS" -ne 0 ]]; then
+  case "$SSH_KEYS_AGENT_STATUS" in
+    1)
+      printf 'ssh-key-sync: the SSH agent offers no keys. Check that your SSH key items are in a vault offered by the agent.\n' >&2
+      ;;
+    124)
+      printf 'ssh-key-sync: %s. Nothing was changed.\n' "$(ssh_keys_agent_error)" >&2
+      ;;
+    *)
+      printf 'ssh-key-sync: SSH agent unavailable: %s\n' "$(ssh_keys_agent_error)" >&2
+      printf 'Enable the 1Password SSH agent (Settings > Developer > Use the SSH agent) and try again.\n' >&2
+      ;;
+  esac
+  exit 1
+fi
+
+created=0
+reused=0
+failed=0
+
+for ((i = 0; i < ${#SSH_KEYS_FP[@]}; i++)); do
+  [[ "${SSH_KEYS_AGENT_FLAG[i]}" == "1" ]] || continue
+  name="${SSH_KEYS_NAME[i]}"
+  fp="${SSH_KEYS_FP[i]}"
+  line="${SSH_KEYS_LINE[i]}"
+  files="${SSH_KEYS_FILES[i]}"
+  if [[ -n "$name" ]]; then
+    label="$name"
+  else
+    label="$fp"
+  fi
+
+  if [[ -n "$files" ]]; then
+    displays=""
+    while IFS= read -r file; do
+      [[ -n "$file" ]] || continue
+      if [[ -n "$displays" ]]; then
+        displays="${displays}, $(display_path "$file")"
+      else
+        displays="$(display_path "$file")"
+      fi
+    done <<< "$files"
+    printf '%s: already present (%s)\n' "$label" "$displays"
+    reused=$((reused + 1))
+    continue
+  fi
+
+  path="$(ssh_key_new_pub_path "$name" "$fp")" || {
+    printf 'ssh-key-sync: could not choose a filename for %s\n' "$label" >&2
+    failed=$((failed + 1))
+    continue
+  }
+  if [[ "$DRY_RUN" == "true" ]]; then
+    printf '%s: would create %s\n' "$label" "$(display_path "$path")"
+    created=$((created + 1))
+    continue
+  fi
+  if path="$(ssh_key_create_pub_file "$name" "$fp" "$line")"; then
+    printf '%s: created %s\n' "$label" "$(display_path "$path")"
+    created=$((created + 1))
+  else
+    printf 'ssh-key-sync: could not create a public key file for %s\n' "$label" >&2
+    failed=$((failed + 1))
+  fi
+done
+
+if [[ "$failed" -ne 0 ]]; then
+  printf 'ssh-key-sync: %s file(s) could not be written, %s reused.\n' "$failed" "$reused" >&2
+  exit 1
+fi
+
+if [[ "$DRY_RUN" == "true" ]]; then
+  printf 'ssh-key-sync: dry run - %s file(s) would be created, %s reused.\n' "$created" "$reused"
+else
+  printf 'ssh-key-sync: %s file(s) created, %s reused.\n' "$created" "$reused"
+fi
