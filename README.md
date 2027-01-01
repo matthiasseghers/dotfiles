@@ -85,16 +85,18 @@ Create `~/.localgroups` **before** the first bootstrap: it tells `script/install
 
 1. Install Xcode Command Line Tools and clone the repo ([install](#install)), create `~/.localgroups` **before** `script/bootstrap`, then run it - bootstrap's effects are covered in [install](#install); on Intel, use the [MacPorts manual order](#intel-macs)
 2. Open 1Password (installed by the Brewfile), sign in, and enable the SSH agent and CLI integration: Settings → Developer → *Use the SSH agent* + *Connect with 1Password CLI*
-3. `local-restore` - brings back the 1Password bundle: `~/.localrc`, the SSH overrides, the Atuin key and the git identity files (needs step 2's CLI integration)
-4. Switch the git remote to SSH so `dot` can pull (see [install](#install))
-5. Recreate the Mackup storage link **before** restoring - a fresh machine has no `~/Mackup`, and `mackup restore` would silently create a local-only one:
+3. `local-restore` (if you have a backup) - brings back the 1Password bundle: `~/.localrc`, the SSH overrides, the Atuin key, `.ssh/*.pub` and the git identity files (needs step 2's CLI integration). Without a backup, continue with the next steps; bootstrap already created the primary identity
+4. `ssh-key-sync --dry-run` then `ssh-key-sync` (optional) - creates any missing `~/.ssh/*.pub` files from the public keys offered by the 1Password SSH agent. Without a backup this is useful if `~/.ssh/config.local` refers to a key file; `git-add-identity` also creates a missing file when you pick a key
+5. Configure or check folder-scoped identities: run `bin/git-add-identity` for each identity (it prompts for a folder and an SSH key); if `local-restore` brought them back, run `bin/git-add-identity validate`
+6. Switch the git remote to SSH so `dot` can pull (see [install](#install))
+7. Recreate the Mackup storage link **before** restoring - a fresh machine has no `~/Mackup`, and `mackup restore` would silently create a local-only one:
    ```sh
    mkdir -p "<synced-folder>/Mackup"
    ln -s "<synced-folder>/Mackup" "$HOME/Mackup"
    ```
    See [app settings](#app-settings-mackup) for the provider paths. On your old machine this link must already exist before `mackup backup`
-6. Sign in to your sync service, let it finish syncing, then run `mackup restore` - never `mackup link`
-7. `atuin login`, `pre-commit install`, `dot-doctor` - history sync (the key came back in step 3), the lint hooks, then the health check
+8. Sign in to your sync service, let it finish syncing, then run `mackup restore` - never `mackup link`
+9. `atuin login`, `pre-commit install`, `dot-doctor` - history sync (the key came back in step 3), the lint hooks, then the health check
 
 ## staying up to date
 
@@ -122,7 +124,8 @@ These files are per machine and **never committed**:
 | File | Purpose | How it comes back after a reinstall |
 |---|---|---|
 | `~/.gitconfig.local` | Primary git identity (name + email) | `script/bootstrap` prompt |
-| `~/.gitconfig.identities` (+ `~/.gitconfig-*`) | Folder-scoped git identities (`includeIf` rules) | `local-restore` (backed up), or `bin/git-add-identity` |
+| `~/.gitconfig.identities` (+ `~/.gitconfig-*`) | Folder-scoped git identities (`includeIf` rules and SSH key choice) | `local-restore` (backed up), or `bin/git-add-identity` |
+| `~/.ssh/*.pub` | Public keys used by SSH; private keys stay in 1Password | `local-restore`, `ssh-key-sync`, or the `git-add-identity` key picker |
 | `$HOME/.ssh/config.local` | Machine-specific SSH hosts/overrides | `local-restore`, or your own password manager |
 | `~/.localgroups` | App group for this machine (`work`, `personal`, …) | you create it: `cp system/localgroups.example ~/.localgroups` - **not backed up** |
 | `~/.localrc` | Machine-specific shell config (secrets, env) | `local-restore`, or your own password manager (template: `system/localrc.example`) |
@@ -137,7 +140,7 @@ These files are per machine and **never committed**:
 
 - **Copy mode only**: run `mackup backup` / `mackup restore`. **Never run `mackup link`** - it replaces app files with symlinks and corrupts preferences on macOS 14+.
 - **Whitelist only**: `mackup/config/mackup.cfg` (linked to `~/.config/mackup/mackup.cfg`) lists exactly which apps are backed up. A missing *or empty* `[applications_to_sync]` means "back up everything" - including ssh, git, zsh and vim - which fights the dotfiles symlinks and copies `~/.ssh` to cloud storage.
-- **Storage is per machine, and nothing prompts for it**: the linked config resolves to `~/Mackup`, which is local-only until you point it at a synced folder - see [after a fresh install](#after-a-fresh-install) step 5 for the `ln -s` command. One committed config then serves every machine, and `dot-doctor` reports whether the resolved folder is synced. Mark the folder **"Available offline"** (Finder: *Keep Downloaded*) - cloud providers otherwise leave placeholders Mackup cannot restore from.
+- **Storage is per machine, and nothing prompts for it**: the linked config resolves to `~/Mackup`, which is local-only until you point it at a synced folder - see [after a fresh install](#after-a-fresh-install) step 7 for the `ln -s` command. One committed config then serves every machine, and `dot-doctor` reports whether the resolved folder is synced. Mark the folder **"Available offline"** (Finder: *Keep Downloaded*) - cloud providers otherwise leave placeholders Mackup cannot restore from.
 - **Never create a partial `~/.mackup.cfg`**: Mackup reads exactly one config file (`~/.mackup.cfg` → `$MACKUP_CONFIG` → `~/.config/mackup/mackup.cfg`) and does not merge them. A storage-only override silently drops the whitelist and `mackup backup` copies `~/.ssh` to the cloud. If you must override, repeat the whole file.
 - **Custom apps**: add a `.cfg` under `mackup/config/applications/` in this repo; `script/bootstrap` links it to `~/.config/mackup/applications/` where Mackup picks it up. Paths are relative to `$HOME` (`[configuration_files]`) or to `~/.config` (`[xdg_configuration_files]`). Check `mackup show <app>` to see what will be backed up.
 - **Raycast**: only the plist and plain config files are synced. Raycast's real data (snippets, quicklinks, hotkeys) lives in an encrypted local database that does not restore usefully - for a full backup use Raycast's own **Settings → Advanced → Export** (`.rayconfig` file).
@@ -154,25 +157,36 @@ local-restore "dotfiles: other-machine"   # restore another machine's backup
 
 - The Document is titled `dotfiles: <hostname>`; override with `DOTFILES_BACKUP_NAME`. A hostname rename after the backup (macOS appends `-2`-style suffixes and `macos/set-hostname.sh` strips them) orphans that Document, so restore it by the old title: `local-restore "dotfiles: <old-hostname>"`. The file list lives in `script/lib/machine-local.sh`, which `dot-doctor` reads too, so the two cannot drift. Deliberately **not** in the bundle: `~/.localgroups` (must exist before bootstrap, when `op` doesn't exist yet), `~/.gitconfig.local` (bootstrap regenerates it from the prompt) and the Mackup folder (app data, backed up by Mackup).
 - `local-backup` builds the archive in a temporary file first and checks its gzip integrity and member list before uploading. A tar or archive check failure uploads nothing, so the previous Document stays intact.
-- Restored files are chmod 600. `local-restore` never overwrites existing files (`tar -k`) - move them aside first. Without 1Password, back up those files yourself (password manager, encrypted archive, …); **secrets never go into Mackup** (see [app settings](#app-settings-mackup)).
+- `local-restore` checks the archive before writing anything. A missing file is restored (chmod 600); an existing file is kept when it is identical, or — for a `.pub` file — when it holds the same key. Any other existing file stops the restore before anything is written, naming the conflict. Existing unrelated `.pub` files are left alone. Without 1Password, back up those files yourself (password manager, encrypted archive, …); **secrets never go into Mackup** (see [app settings](#app-settings-mackup)).
 
 ## git identities
 
 The primary identity is set during bootstrap; if you only ever commit as one identity, that's all you need. Folder-scoped identities are optional and managed with `bin/git-add-identity`:
 
 ```sh
-bin/git-add-identity                 # add an identity (interactive)
-bin/git-add-identity list            # list folder rules and config files
-bin/git-add-identity edit work       # change the name/email for an identity
+bin/git-add-identity                 # add an identity and choose its SSH key (interactive)
+bin/git-add-identity list            # list folder rules, config files and SSH keys
+bin/git-add-identity edit work       # change name, email or SSH key
 bin/git-add-identity remove work     # remove the identity and all its folder rules
-bin/git-add-identity validate        # check config files, folders and rule conflicts
+bin/git-add-identity validate        # check files, folders, SSH keys and rule conflicts
 ```
 
-Each identity lives in `~/.gitconfig-<label>`; its folder rules live in `~/.gitconfig.identities` as `[includeIf "gitdir/i:..."]` blocks. Git then applies the matching name/email automatically (`/i` means case-insensitive path matching). Re-run the interactive add command with an existing label to attach another folder to that identity. Labels are restricted to letters, numbers, dots, underscores and hyphens.
+Each identity lives in `~/.gitconfig-<label>`; its folder rules live in `~/.gitconfig.identities` as `[includeIf "gitdir/i:..."]` blocks. Git then applies the matching name/email and `core.sshCommand` automatically (`/i` means case-insensitive path matching). Re-run the interactive add command with an existing label to attach another folder to that identity. Labels are restricted to letters, numbers, dots, underscores and hyphens.
 
-The manager rejects duplicate folder assignments, warns before adding overlapping folder rules, and validates stale paths, malformed files or missing identity files. `list` shows each rule's name and email; `remove` previews every rule and file before deleting, then removes every rule that points to the selected identity as well as its config file. New rules store paths under `$HOME` relative to `~` (and keep broader folders before narrower ones, so the more specific identity always wins); `validate` warns about older absolute paths. The identity files remain machine-local and are included in `local-backup`, so a reinstall gets them back.
+The manager rejects duplicate folder assignments, warns before adding overlapping folder rules, and validates stale paths, malformed files or missing identity files. `list` shows each rule's name, email and current SSH key; `remove` previews every rule and file before deleting, then removes every rule that points to the selected identity as well as its config file — it never deletes SSH key files. New rules store paths under `$HOME` relative to `~` (and keep broader folders before narrower ones, so the more specific identity always wins); `validate` warns about older absolute paths.
 
-> **Note**: this scopes *commit authorship* (name/email), not SSH authentication or signing. If your identities use different SSH keys in 1Password, select the right key per host in `$HOME/.ssh/config.local`.
+When adding or editing an identity, the SSH picker lists keys discovered from the configured SSH agent and from `~/.ssh/*.pub`, grouped by fingerprint. The 1Password item name is shown first, with every matching local filename; a key shared by two identities only warns. Selecting a key that has no local file creates one from the agent's public key (named from the 1Password title, or a fingerprint fallback), never exporting a private key and never overwriting or deleting an existing file. Choosing a path accepts a valid `.pub` file; "no dedicated SSH key" removes `core.sshCommand`; "keep current" leaves an existing custom `core.sshCommand` untouched. Replacing a custom command requires explicit confirmation. `validate` reports missing/invalid key files and warns about shared keys. The identity files remain machine-local and are included in `local-backup`, so a reinstall gets them back.
+
+## SSH keys
+
+Private keys stay in 1Password; SSH and Git only need the public `.pub` files plus `core.sshCommand` (written by the identity picker as `ssh -o IdentitiesOnly=yes -i ~/.ssh/<key>.pub`). The configured agent is found through `ssh -G github.com`, so the shell's `SSH_AUTH_SOCK` does not have to point at 1Password.
+
+- `bin/ssh-key-sync [--dry-run]` creates missing `~/.ssh/*.pub` files for every public key the agent offers. It reuses existing matching files, never overwrites or deletes, and fails safely if the agent is unavailable, empty, refusing or silent. It is optional: the `git-add-identity` picker creates the file for the key you select. Use it when something outside Git identities (for example `~/.ssh/config.local`) needs a public key file.
+- `local-restore` restores archived `.ssh/*.pub` files without overwriting conflicts; existing files with the same key are kept.
+- First cloning into an identity folder already uses that identity's key; a repository outside all identity folders has no chosen key and may try keys in agent order.
+- If two identities share one key, a warning is shown but allowed. Rotating a key only changes the identity's `core.sshCommand`; the old `.pub` file is left in place until you delete it.
+
+> **Note**: `user.name`/`user.email` scope *commit authorship*; `core.sshCommand` selects the SSH authentication key. They are independent fields stored in the same identity file.
 
 ## dot-doctor
 
@@ -190,7 +204,7 @@ The order matters, because three things cannot be recreated from the repo: the 1
 2. `local-backup` - packs the files listed under [machine-local backup](#machine-local-backup-optional-1password) into one Document titled `dotfiles: <hostname>`; then `mackup backup` for app settings and data
 3. Push every branch you care about (including work-in-progress) and note unpushed stashes
 
-**On the new machine:** Follow [after a fresh install](#after-a-fresh-install) in order; steps 1, 3, 5 and 6 each fail quietly if the earlier one isn't done (no group apps / no restore / local-only Mackup / partial restore).
+**On the new machine:** Follow [after a fresh install](#after-a-fresh-install) in order; the restore, SSH key sync, Mackup link and Mackup restore steps each fail quietly if the earlier one isn't done (no group apps / no restore / local-only Mackup / partial restore).
 
 ## removing
 
