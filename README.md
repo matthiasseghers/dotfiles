@@ -84,7 +84,7 @@ Create `~/.localgroups` **before** the first bootstrap: it tells `script/install
 ## after a fresh install
 
 1. Install Xcode Command Line Tools and clone the repo ([install](#install)), create `~/.localgroups` **before** `script/bootstrap`, then run it - bootstrap's effects are covered in [install](#install); on Intel, use the [MacPorts manual order](#intel-macs)
-2. Open 1Password (installed by the Brewfile), sign in, and enable the SSH agent and CLI integration: Settings → Developer → *Use the SSH agent* + *Connect with 1Password CLI*
+2. Open 1Password (installed by the Brewfile), sign in, and enable the SSH agent and CLI integration: Settings → Developer → *Use the SSH agent* + *Connect with 1Password CLI*. If `op account list` is empty, run `op account add` once (browser sign-in) so `local-restore` can use the CLI
 3. `local-restore` (if you have a backup) - brings back the 1Password bundle: `~/.localrc`, the SSH overrides, the Atuin key, `.ssh/*.pub` and the git identity files (needs step 2's CLI integration). Without a backup, continue with the next steps; bootstrap already created the primary identity
 4. `ssh-key-sync --dry-run` then `ssh-key-sync` (optional) - creates any missing `~/.ssh/*.pub` files from the public keys offered by the 1Password SSH agent. Without a backup this is useful if `~/.ssh/config.local` refers to a key file; `git-add-identity` also creates a missing file when you pick a key
 5. Configure or check folder-scoped identities: run `bin/git-add-identity` for each identity (it prompts for a folder and an SSH key); if `local-restore` brought them back, run `bin/git-add-identity validate`
