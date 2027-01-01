@@ -85,7 +85,7 @@ Create `~/.localgroups` **before** the first bootstrap: it tells `script/install
 
 1. Install Xcode Command Line Tools and clone the repo ([install](#install)), create `~/.localgroups` **before** `script/bootstrap`, then run it - bootstrap's effects are covered in [install](#install); on Intel, use the [MacPorts manual order](#intel-macs)
 2. Open 1Password (installed by the Brewfile), sign in, and enable the SSH agent and CLI integration: Settings → Developer → *Use the SSH agent* + *Connect with 1Password CLI*
-3. `local-restore` - brings back the 1Password bundle: `~/.localrc`, the SSH overrides, the agent config, the Atuin key and the git identity files (needs step 2's CLI integration)
+3. `local-restore` - brings back the 1Password bundle: `~/.localrc`, the SSH overrides, the Atuin key and the git identity files (needs step 2's CLI integration)
 4. Switch the git remote to SSH so `dot` can pull (see [install](#install))
 5. Recreate the Mackup storage link **before** restoring - a fresh machine has no `~/Mackup`, and `mackup restore` would silently create a local-only one:
    ```sh
@@ -127,7 +127,6 @@ These files are per machine and **never committed**:
 | `~/.localgroups` | App group for this machine (`work`, `personal`, …) | you create it: `cp system/localgroups.example ~/.localgroups` - **not backed up** |
 | `~/.localrc` | Machine-specific shell config (secrets, env) | `local-restore`, or your own password manager (template: `system/localrc.example`) |
 | `~/.config/mackup/mackup.cfg` | Mackup storage + app whitelist (linked from `mackup/config/mackup.cfg`) | comes with the repo; per-machine storage via a symlinked `~/Mackup` |
-| `~/.config/1Password/ssh/agent.toml` | 1Password SSH agent config | `local-restore`, or your own password manager (template: `ssh/agent.toml.example`) |
 | `~/.local/share/atuin/key` | Atuin history-sync encryption key | `local-restore`, or your own password manager |
 
 > **Where `~/.localrc` stops**: it is sourced *before* the repo's `*.zsh` files (`zsh/zshrc.symlink:8`), so it is the right place for environment variables and secrets - but an alias or function defined there loses to the repo's own. For a permanent behaviour change, edit the repo (fork it) instead.
@@ -145,7 +144,7 @@ These files are per machine and **never committed**:
 
 ## machine-local backup (optional, 1Password)
 
-If the [1Password CLI](https://developer.1password.com/docs/cli/) (`op`) is installed, `1password/functions.zsh` adds two functions for the machine-local files from the table above (`~/.localrc`, the SSH overrides, the 1Password agent config, the Atuin key, and the git identity files `~/.gitconfig.identities` + `~/.gitconfig-<label>`):
+If the [1Password CLI](https://developer.1password.com/docs/cli/) (`op`) is installed, `1password/functions.zsh` adds two functions for the machine-local files from the table above (`~/.localrc`, the SSH overrides, the Atuin key, and the git identity files `~/.gitconfig.identities` + `~/.gitconfig-<label>`):
 
 ```sh
 local-backup            # pack existing files into one tgz Document in 1Password

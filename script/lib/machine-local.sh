@@ -8,7 +8,6 @@
 export dotfiles_backup_files='
 .localrc
 .ssh/config.local
-.config/1Password/ssh/agent.toml
 .local/share/atuin/key
 .gitconfig.identities
 '
