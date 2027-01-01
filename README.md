@@ -169,7 +169,7 @@ bin/git-add-identity validate        # check config files, folders and rule conf
 
 Each identity lives in `~/.gitconfig-<label>`; its folder rules live in `~/.gitconfig.identities` as `[includeIf "gitdir/i:..."]` blocks. Git then applies the matching name/email automatically (`/i` means case-insensitive path matching). Re-run the interactive add command with an existing label to attach another folder to that identity. Labels are restricted to letters, numbers, dots, underscores and hyphens.
 
-The manager rejects duplicate folder assignments, warns before adding overlapping folder rules, and validates stale paths or missing identity files. `remove` removes every rule that points to the selected identity as well as its config file. The identity files remain machine-local and are included in `local-backup`, so a reinstall gets them back.
+The manager rejects duplicate folder assignments, warns before adding overlapping folder rules, and validates stale paths, malformed files or missing identity files. `list` shows each rule's name and email; `remove` previews every rule and file before deleting, then removes every rule that points to the selected identity as well as its config file. New rules store paths under `$HOME` relative to `~` (and keep broader folders before narrower ones, so the more specific identity always wins); `validate` warns about older absolute paths. The identity files remain machine-local and are included in `local-backup`, so a reinstall gets them back.
 
 > **Note**: this scopes *commit authorship* (name/email), not SSH authentication or signing. If your identities use different SSH keys in 1Password, select the right key per host in `$HOME/.ssh/config.local`.
 

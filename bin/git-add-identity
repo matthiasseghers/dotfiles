@@ -11,19 +11,72 @@ valid_label() {
   [[ "$1" =~ ^[A-Za-z0-9._-]+$ ]] || die "invalid label '$1' (use letters, numbers, dot, underscore, or hyphen)"
 }
 identity_file() { printf '%s/.gitconfig-%s\n' "$HOME" "$1"; }
-get_rules() {
-  [[ -f "$GITCONFIG_IDENTITIES" ]] || return 0
-  git config --file "$GITCONFIG_IDENTITIES" --get-regexp '^includeIf\..*\.path$' 2>/dev/null || true
+
+lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
+
+# The ~/ prefix is literal git-config syntax, not a shell path to expand.
+# shellcheck disable=SC2088
+expand_tilde() {
+  local p="$1"
+  case "$p" in
+    '~') printf '%s' "$HOME" ;;
+    '~/'*) printf '%s/%s' "$HOME" "${p#\~/}" ;;
+    *) printf '%s' "$p" ;;
+  esac
 }
+
+# shellcheck disable=SC2088
+portable_path() {
+  local p="$1" home="${HOME%/}"
+  case "$p" in
+    "$home"/*) printf '~/%s' "${p#"$home"/}" ;;
+    *) printf '%s' "$p" ;;
+  esac
+}
+
+# Keys are read one line at a time: a folder path with spaces is part of the
+# key name, so splitting `git config --get-regexp` on whitespace loses it.
+get_rule_keys() {
+  [[ -f "$GITCONFIG_IDENTITIES" ]] || return 0
+  git config --file "$GITCONFIG_IDENTITIES" --name-only --get-regexp '^includeIf\..*\.path$' 2>/dev/null || true
+}
+
+rule_value() {
+  local key="$1"
+  git config --file "$GITCONFIG_IDENTITIES" --get "$key" 2>/dev/null || true
+}
+
+ensure_identities_valid() {
+  [[ -f "$GITCONFIG_IDENTITIES" ]] || return 0
+  git config --file "$GITCONFIG_IDENTITIES" --list >/dev/null 2>&1 ||
+    die "$GITCONFIG_IDENTITIES is not valid git config; run bin/git-add-identity validate"
+}
+
+condition_of_key() {
+  local key="$1"
+  key="${key#*.}"
+  printf '%s' "${key%.path}"
+}
+
+folder_of_condition() {
+  local condition="$1"
+  case "$condition" in
+    gitdir/i:*) printf '%s' "${condition#gitdir/i:}" ;;
+    gitdir:*) printf '%s' "${condition#gitdir:}" ;;
+    *) return 1 ;;
+  esac
+}
+
 identity_is_referenced() {
   local wanted="$1" key target
-  while read -r key target; do
+  while IFS= read -r key; do
     [[ -n "${key:-}" ]] || continue
-    target="${target/#\~/$HOME}"
+    target="$(expand_tilde "$(rule_value "$key")")"
     [[ "$target" == "$wanted" ]] && return 0
-  done < <(get_rules)
+  done < <(get_rule_keys)
   return 1
 }
+
 read_details() {
   printf "Name: "
   IFS= read -r name || die "could not read name"
@@ -32,14 +85,17 @@ read_details() {
   IFS= read -r email || die "could not read email"
   [[ "$email" == *@*.* ]] || die "enter a valid-looking email address"
 }
+
 read_folder() {
-  local entered
+  local entered resolved
   printf "Folder path (e.g. ~/Projects/Work/): "
   IFS= read -r entered || die "could not read folder path"
-  entered="${entered/#\~/$HOME}"
+  entered="$(expand_tilde "$entered")"
   [[ -d "$entered" ]] || die "folder '$entered' does not exist"
-  folder="$(cd "$entered" && pwd -P)/"
+  resolved="$(cd "$entered" && pwd -P)" || die "could not resolve folder '$entered'"
+  folder="${resolved%/}/"
 }
+
 usage() {
   cat <<'EOF'
 Usage:
@@ -51,49 +107,155 @@ Usage:
   git-add-identity validate    Check files, folders, and duplicate/overlapping rules
 EOF
 }
+
 list_identities() {
   [[ -f "$GITCONFIG_IDENTITIES" ]] || { echo "No folder-scoped identities configured."; return 0; }
-  local key target condition found=0
-  while read -r key target; do
+  ensure_identities_valid
+  local key target condition name email found=0
+  while IFS= read -r key; do
     [[ -n "${key:-}" ]] || continue
-    condition="${key#includeif.}"
-    condition="${condition%.path}"
-    target="${target/#\~/$HOME}"
-    printf '%-48s %s\n' "$condition" "$target"
+    condition="$(condition_of_key "$key")"
+    target="$(expand_tilde "$(rule_value "$key")")"
+    if [[ -f "$target" ]]; then
+      name="$(git config --file "$target" --get user.name 2>/dev/null || true)"
+      email="$(git config --file "$target" --get user.email 2>/dev/null || true)"
+      if [[ -n "$name" || -n "$email" ]]; then
+        printf '%-48s %s  %s <%s>\n' "$condition" "$target" "$name" "$email"
+      else
+        printf '%-48s %s  (no user.name/user.email)\n' "$condition" "$target"
+      fi
+    else
+      printf '%-48s %s  (missing config)\n' "$condition" "$target"
+    fi
     found=1
-  done < <(get_rules)
+  done < <(get_rule_keys)
   [[ "$found" -eq 1 ]] || echo "No folder-scoped identity rules configured."
 }
+
 check_folder_conflicts() {
   local candidate="$1" own_config="$2"
-  local key target condition existing answer
-  while read -r key target; do
+  local key target condition existing candidate_lc existing_lc answer line
+  local -a overlaps=()
+  candidate_lc="$(lower "$candidate")"
+  while IFS= read -r key; do
     [[ -n "${key:-}" ]] || continue
-    condition="${key#includeif.}"
-    condition="${condition%.path}"
-    case "$condition" in
-      gitdir/i:*) existing="${condition#gitdir/i:}" ;;
-      gitdir:*) existing="${condition#gitdir:}" ;;
-      *) continue ;;
-    esac
-    existing="${existing/#\~/$HOME}"
-    target="${target/#\~/$HOME}"
+    condition="$(condition_of_key "$key")"
+    existing="$(folder_of_condition "$condition" || true)"
+    [[ -n "$existing" ]] || continue
+    existing="$(expand_tilde "$existing")"
+    target="$(expand_tilde "$(rule_value "$key")")"
+    existing_lc="$(lower "$existing")"
+    if [[ "$existing_lc" == "$candidate_lc" ]]; then
+      if [[ "$target" == "$own_config" ]]; then
+        die "folder '$candidate' is already mapped to this identity"
+      fi
+      die "folder '$candidate' is already mapped to another identity ($target)"
+    fi
     if [[ "$target" == "$own_config" ]]; then
-      [[ "$existing" == "$candidate" ]] && die "folder '$candidate' is already mapped to this identity"
       continue
     fi
-    [[ "$existing" == "$candidate" ]] && die "folder '$candidate' is already mapped to another identity ($target)"
-    if [[ "$existing" == "$candidate"* || "$candidate" == "$existing"* ]]; then
-      printf "Warning: folder rules overlap:\n  new: %s\n  existing: %s (%s)\n" "$candidate" "$existing" "$target"
-      printf "Add the overlapping rule anyway? [y/N] "
-      IFS= read -r answer || answer=""
-      case "$answer" in y|Y) ;; *) die "overlapping folder rule not added" ;; esac
+    if [[ "$existing_lc" == "$candidate_lc"* || "$candidate_lc" == "$existing_lc"* ]]; then
+      overlaps+=("new: $candidate" "existing: $existing ($target)")
     fi
-  done < <(get_rules)
+  done < <(get_rule_keys)
+  if [[ "${#overlaps[@]}" -gt 0 ]]; then
+    printf 'Warning: folder rules overlap:\n'
+    for line in "${overlaps[@]}"; do
+      printf '  %s\n' "$line"
+    done
+    printf "The more specific folder rule wins. Add the overlapping rule anyway? [y/N] "
+    IFS= read -r answer || answer=""
+    case "$answer" in
+      y|Y) ;;
+      *) die "overlapping folder rule not added" ;;
+    esac
+  fi
 }
+
+write_identity_file() {
+  local cfg_file="$1" name="$2" email="$3" tmp
+  tmp="$(mktemp "${TMPDIR:-/tmp}/dotfiles-identity.XXXXXX")" || die "could not create a temporary file"
+  chmod 600 "$tmp"
+  if ! git config --file "$tmp" user.name "$name" ||
+     ! git config --file "$tmp" user.email "$email"; then
+    rm -f "$tmp"
+    die "could not write identity file $cfg_file"
+  fi
+  chmod 600 "$tmp"
+  mv "$tmp" "$cfg_file"
+}
+
+# Let git config format the block so quoting/escaping is handled by git.
+rule_block() {
+  local key="$1" target="$2" tmp
+  tmp="$(mktemp "${TMPDIR:-/tmp}/dotfiles-rule.XXXXXX")" || die "could not create a temporary file"
+  if ! git config --file "$tmp" --add "$key" "$target"; then
+    rm -f "$tmp"
+    die "could not format identity rule"
+  fi
+  cat "$tmp"
+  rm -f "$tmp"
+}
+
+# Git applies matching includeIf rules in file order and later rules win.
+# Keep broader literal paths before narrower ones, so a newly added parent
+# folder does not override an existing child-folder identity.
+write_rule() {
+  local key="$1" target="$2" candidate="$3"
+  local line line_lc condition existing existing_lc candidate_lc insert_at="" i tmp block
+  local -a lines=()
+  local header_re='^[[:space:]]*\[includeif[[:space:]]+"(gitdir[^"]*)"'
+  candidate_lc="$(lower "$candidate")"
+  if [[ -f "$GITCONFIG_IDENTITIES" ]]; then
+    while IFS= read -r line || [[ -n "$line" ]]; do
+      lines+=("$line")
+    done < "$GITCONFIG_IDENTITIES"
+  fi
+  for ((i = 0; i < ${#lines[@]}; i++)); do
+    line_lc="$(lower "${lines[i]}")"
+    if [[ "$line_lc" =~ $header_re ]]; then
+      condition="${BASH_REMATCH[1]}"
+      existing="$(folder_of_condition "$condition" || true)"
+      [[ -n "$existing" ]] || continue
+      existing="$(expand_tilde "$existing")"
+      existing_lc="$(lower "$existing")"
+      if [[ "$existing_lc" != "$candidate_lc" && "$existing_lc" == "$candidate_lc"* ]]; then
+        insert_at="$i"
+        break
+      fi
+    fi
+  done
+  block="$(rule_block "$key" "$target")" || die "could not format identity rule"
+  tmp="$(mktemp "${TMPDIR:-/tmp}/dotfiles-identities.XXXXXX")" || die "could not create a temporary file"
+  if [[ -n "$insert_at" ]]; then
+    for ((i = 0; i < insert_at; i++)); do
+      printf '%s\n' "${lines[i]}" >> "$tmp"
+    done
+    printf '%s\n' "$block" >> "$tmp"
+    printf '\n' >> "$tmp"
+    for ((i = insert_at; i < ${#lines[@]}; i++)); do
+      printf '%s\n' "${lines[i]}" >> "$tmp"
+    done
+  else
+    for ((i = 0; i < ${#lines[@]}; i++)); do
+      printf '%s\n' "${lines[i]}" >> "$tmp"
+    done
+    if [[ "${#lines[@]}" -gt 0 ]]; then
+      printf '\n' >> "$tmp"
+    fi
+    printf '%s\n' "$block" >> "$tmp"
+  fi
+  if ! cat "$tmp" > "$GITCONFIG_IDENTITIES"; then
+    rm -f "$tmp"
+    die "could not write $GITCONFIG_IDENTITIES"
+  fi
+  rm -f "$tmp"
+}
+
 add_identity() {
   [[ -f "$HOME/.gitconfig.local" ]] || die "$HOME/.gitconfig.local does not exist; run script/bootstrap first"
-  local label cfg_file answer
+  ensure_identities_valid
+  local label cfg_file answer rule_path target_value
   printf "Label (e.g. work): "
   IFS= read -r label || die "could not read label"
   valid_label "$label"
@@ -111,13 +273,14 @@ add_identity() {
   read_folder
   check_folder_conflicts "$folder" "$cfg_file"
   if [[ ! -f "$cfg_file" ]]; then
-    printf '[user]\n  name = %s\n  email = %s\n' "$name" "$email" > "$cfg_file"
-    chmod 600 "$cfg_file"
+    write_identity_file "$cfg_file" "$name" "$email"
   fi
-  touch "$GITCONFIG_IDENTITIES"
-  printf '\n[includeIf "gitdir/i:%s"]\n  path = %s\n' "$folder" "$cfg_file" >> "$GITCONFIG_IDENTITIES"
+  rule_path="$(portable_path "$folder")"
+  target_value="$(portable_path "$cfg_file")"
+  write_rule "includeIf.gitdir/i:${rule_path}.path" "$target_value" "$folder"
   echo "Identity '$label' applies to $folder"
 }
+
 edit_identity() {
   local label="$1" cfg_file
   valid_label "$label"
@@ -129,49 +292,73 @@ edit_identity() {
   chmod 600 "$cfg_file"
   echo "Updated identity '$label'."
 }
+
 remove_identity() {
-  local label="$1" cfg_file refs key target found=0 answer
+  local label="$1" cfg_file key target condition found=0 answer i
+  local -a keys=()
   valid_label "$label"
+  ensure_identities_valid
   cfg_file="$(identity_file "$label")"
-  refs="$(get_rules)"
-  while read -r key target; do
+  while IFS= read -r key; do
     [[ -n "${key:-}" ]] || continue
-    target="${target/#\~/$HOME}"
-    [[ "$target" == "$cfg_file" ]] && found=1
-  done <<< "$refs"
+    target="$(expand_tilde "$(rule_value "$key")")"
+    if [[ "$target" == "$cfg_file" ]]; then
+      keys+=("$key")
+      found=1
+    fi
+  done < <(get_rule_keys)
   [[ -f "$cfg_file" || "$found" -eq 1 ]] || die "identity '$label' has no config file or folder rules"
-  printf "Remove identity '%s', its config file, and every folder rule pointing to it? [y/N] " "$label"
+  printf "Identity '%s' will remove:\n" "$label"
+  if [[ -f "$cfg_file" ]]; then
+    printf '  config: %s\n' "$cfg_file"
+  fi
+  for ((i = 0; i < ${#keys[@]}; i++)); do
+    condition="$(condition_of_key "${keys[i]}")"
+    printf '  rule:   %s\n' "$condition"
+  done
+  printf "Remove the identity config file and every rule pointing to it? [y/N] "
   IFS= read -r answer || answer=""
   case "$answer" in y|Y) ;; *) echo "Nothing changed."; return 0 ;; esac
-  while read -r key target; do
-    [[ -n "${key:-}" ]] || continue
-    target="${target/#\~/$HOME}"
-    if [[ "$target" == "$cfg_file" ]]; then
-      git config --file "$GITCONFIG_IDENTITIES" --unset-all "$key" || true
-    fi
-  done <<< "$refs"
+  for ((i = 0; i < ${#keys[@]}; i++)); do
+    git config --file "$GITCONFIG_IDENTITIES" --unset-all "${keys[i]}" || true
+  done
   rm -f "$cfg_file"
   echo "Removed identity '$label' and its folder rules."
 }
+
 validate_identities() {
   [[ -f "$GITCONFIG_IDENTITIES" ]] || { echo "No identity rules to validate."; return 0; }
-  local errors=0 key target condition folder name email i j
-  local -a targets=() folders=()
-  while read -r key target; do
+  if ! git config --file "$GITCONFIG_IDENTITIES" --list >/dev/null; then
+    printf 'Error: %s is not valid git config\n' "$GITCONFIG_IDENTITIES"
+    printf 'Validation failed: 1 error(s).\n'
+    return 1
+  fi
+  local errors=0 key target condition folder raw_folder raw_target name email i j
+  local -a targets=() folders=() folders_lc=()
+  while IFS= read -r key; do
     [[ -n "${key:-}" ]] || continue
-    condition="${key#includeif.}"
-    condition="${condition%.path}"
+    condition="$(condition_of_key "$key")"
     case "$condition" in
-      gitdir/i:*) folder="${condition#gitdir/i:}" ;;
-      gitdir:*) folder="${condition#gitdir:}"; printf 'Warning: case-sensitive gitdir rule: %s\n' "$folder" ;;
+      gitdir/i:*) raw_folder="${condition#gitdir/i:}" ;;
+      gitdir:*) raw_folder="${condition#gitdir:}"; printf 'Warning: case-sensitive gitdir rule: %s\n' "$raw_folder" ;;
       *) printf 'Warning: unsupported includeIf condition: %s\n' "$condition"; continue ;;
     esac
-    folder="${folder/#\~/$HOME}"
-    target="${target/#\~/$HOME}"
+    folder="$(expand_tilde "$raw_folder")"
+    raw_target="$(rule_value "$key")"
+    target="$(expand_tilde "$raw_target")"
+    case "$raw_folder" in
+      "$HOME"/*) printf 'Warning: non-portable absolute folder path: %s (use ~/...)\n' "$raw_folder" ;;
+    esac
+    case "$raw_target" in
+      "$HOME"/*) printf 'Warning: non-portable absolute identity path: %s (use ~/...)\n' "$raw_target" ;;
+    esac
     targets+=("$target")
     folders+=("$folder")
+    folders_lc+=("$(lower "$folder")")
     if [[ ! -f "$target" ]]; then
       printf 'Error: missing identity config: %s\n' "$target"; errors=$((errors + 1))
+    elif ! git config --file "$target" --list >/dev/null 2>&1; then
+      printf 'Error: invalid identity config: %s\n' "$target"; errors=$((errors + 1))
     else
       name="$(git config --file "$target" --get user.name || true)"
       email="$(git config --file "$target" --get user.email || true)"
@@ -179,23 +366,28 @@ validate_identities() {
         printf 'Error: %s must define both user.name and user.email\n' "$target"; errors=$((errors + 1))
       fi
     fi
-    if [[ "$folder" == /* && "$folder" != *'*'* && "$folder" != *'?'* && ! -d "${folder%/}" ]]; then
-      printf 'Error: folder rule matches no existing directory: %s\n' "$folder"; errors=$((errors + 1))
-    fi
-  done < <(get_rules)
+    case "$folder" in
+      *'*'*|*'?'*) ;;
+      /*) [[ -d "${folder%/}" ]] || { printf 'Error: folder rule matches no existing directory: %s\n' "$folder"; errors=$((errors + 1)); } ;;
+    esac
+  done < <(get_rule_keys)
   for ((i=0; i<${#folders[@]}; i++)); do
     for ((j=i+1; j<${#folders[@]}; j++)); do
-      if [[ "${folders[i]}" == "${folders[j]}" ]]; then
+      if [[ "${folders_lc[i]}" == "${folders_lc[j]}" ]]; then
         printf 'Error: duplicate folder rule: %s (%s, %s)\n' "${folders[i]}" "${targets[i]}" "${targets[j]}"
         errors=$((errors + 1))
-      elif [[ "${folders[i]}" == "${folders[j]}"* || "${folders[j]}" == "${folders[i]}"* ]]; then
+      elif [[ "${folders_lc[i]}" == "${folders_lc[j]}"* || "${folders_lc[j]}" == "${folders_lc[i]}"* ]]; then
         printf 'Warning: overlapping folder rules: %s and %s\n' "${folders[i]}" "${folders[j]}"
+        if [[ "${folders_lc[i]}" == "${folders_lc[j]}"* && "${folders_lc[i]}" != "${folders_lc[j]}" ]]; then
+          printf 'Warning: broader rule %s is listed after narrower rule %s and will override it\n' "${folders[j]}" "${folders[i]}"
+        fi
       fi
     done
   done
   [[ "$errors" -eq 0 ]] || { printf 'Validation failed: %s error(s).\n' "$errors"; return 1; }
   echo "Git identity configuration is valid."
 }
+
 command="${1:-add}"
 case "$command" in
   add) [[ "$#" -le 1 ]] || { usage; exit 2; }; add_identity ;;

@@ -1,0 +1,139 @@
+#!/usr/bin/env bash
+#
+# Exercise bin/git-add-identity under the system bash with a sandboxed HOME:
+# spaced paths, escaped values, overlap prompts, rule precedence, portable
+# ~/ paths, removal and malformed-config validation.
+
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/.." && pwd -P)"
+tmp="$(cd "$(mktemp -d)" && pwd -P)"
+trap 'rm -rf "$tmp"' EXIT
+
+export HOME="$tmp/home"
+export XDG_CONFIG_HOME="$HOME/.config"
+export GIT_CONFIG_GLOBAL="$HOME/.gitconfig"
+export GIT_CONFIG_NOSYSTEM=1
+unset GIT_DIR GIT_WORK_TREE
+
+mkdir -p "$HOME/Projects/My Work/Client" "$HOME/Projects/My Work/Second" "$HOME/Projects/Other" "$HOME/Projects/Other Work"
+printf '[user]\n\tname = Primary\n\temail = primary@example.test\n' > "$HOME/.gitconfig.local"
+printf '[include]\n\tpath = ~/.gitconfig.local\n[include]\n\tpath = ~/.gitconfig.identities\n' > "$HOME/.gitconfig"
+
+bin="$root/bin/git-add-identity"
+WORK_EMAIL='work@example.test'
+CLIENT_EMAIL='client@example.test'
+PARENT_EMAIL='parent@example.test'
+OTHER_EMAIL='other@example.test'
+
+run() { /bin/bash "$bin" "$@"; }
+fail() { printf '%s\n' "$1" >&2; exit 1; }
+assert_equals() {
+  if [[ "$1" != "$2" ]]; then
+    printf "Expected '%s', got '%s'\n" "$2" "$1" >&2
+    exit 1
+  fi
+}
+
+mode_of() {
+  case "$(uname -s)" in
+    Darwin) stat -f '%Lp' "$1" ;;
+    *) stat -c '%a' "$1" ;;
+  esac
+}
+
+# 1. Add an identity with a spaced folder and a name containing # and ;.
+printf '%s\n' 'work' 'Jane #2 ; Doe' "$WORK_EMAIL" "$HOME/Projects/My Work/" | run add >/dev/null
+[ -f "$HOME/.gitconfig-work" ] || fail "identity config was not created"
+assert_equals "$(git config --file "$HOME/.gitconfig-work" --get user.name)" 'Jane #2 ; Doe'
+assert_equals "$(git config --file "$HOME/.gitconfig-work" --get user.email)" "$WORK_EMAIL"
+assert_equals "$(mode_of "$HOME/.gitconfig-work")" '600'
+grep -Fq 'gitdir/i:~/Projects/My Work/' "$HOME/.gitconfig.identities" || fail "folder rule is not portable or lost spaces"
+grep -Fq 'path = ~/.gitconfig-work' "$HOME/.gitconfig.identities" || fail "identity path is not portable"
+
+repo_work="$HOME/Projects/My Work/repo"
+mkdir -p "$repo_work"
+git init -q "$repo_work"
+assert_equals "$(git -C "$repo_work" config user.name)" 'Jane #2 ; Doe'
+assert_equals "$(git -C "$repo_work" config user.email)" "$WORK_EMAIL"
+
+list_out="$(run list)"
+printf '%s\n' "$list_out" | grep -Fq 'gitdir/i:~/Projects/My Work/' || fail "list did not show the spaced rule"
+printf '%s\n' "$list_out" | grep -Fq 'Jane #2 ; Doe' || fail "list did not show the identity name"
+printf '%s\n' "$list_out" | grep -Fq "<$WORK_EMAIL>" || fail "list did not show the identity email"
+run validate >/dev/null
+
+# 2. A duplicate folder is rejected without creating the new identity file.
+if printf '%s\n' 'other' 'Other Name' "$OTHER_EMAIL" "$HOME/Projects/My Work/" | run add >/dev/null 2>&1; then
+  fail "adding another identity on the same folder should fail"
+fi
+[ ! -e "$HOME/.gitconfig-other" ] || fail "duplicate folder created an identity file"
+if grep -Fq '.gitconfig-other' "$HOME/.gitconfig.identities"; then
+  fail "duplicate folder added a rule"
+fi
+
+# 3. Declining an overlap leaves the file untouched; accepting adds the rule.
+count_before="$(grep -c '^\[includeIf' "$HOME/.gitconfig.identities")"
+if printf '%s\n' 'client' 'Client Name' "$CLIENT_EMAIL" "$HOME/Projects/My Work/Client/" 'n' | run add >/dev/null 2>&1; then
+  fail "declining an overlapping rule should fail"
+fi
+[ ! -e "$HOME/.gitconfig-client" ] || fail "declined overlap created an identity file"
+count_after="$(grep -c '^\[includeIf' "$HOME/.gitconfig.identities")"
+assert_equals "$count_after" "$count_before"
+
+printf '%s\n' 'client' 'Client Name' "$CLIENT_EMAIL" "$HOME/Projects/My Work/Client/" 'y' | run add >/dev/null
+[ -f "$HOME/.gitconfig-client" ] || fail "accepted overlap did not create an identity file"
+repo_client="$HOME/Projects/My Work/Client/repo"
+mkdir -p "$repo_client"
+git init -q "$repo_client"
+assert_equals "$(git -C "$repo_client" config user.email)" "$CLIENT_EMAIL"
+
+# 4. Adding a broader folder later must not override the narrower identities.
+printf '%s\n' 'parent' 'Parent Name' "$PARENT_EMAIL" "$HOME/Projects/" 'y' | run add >/dev/null
+repo_other="$HOME/Projects/Other/repo"
+mkdir -p "$repo_other"
+git init -q "$repo_other"
+assert_equals "$(git -C "$repo_other" config user.email)" "$PARENT_EMAIL"
+assert_equals "$(git -C "$repo_work" config user.email)" "$WORK_EMAIL"
+assert_equals "$(git -C "$repo_client" config user.email)" "$CLIENT_EMAIL"
+run validate >/dev/null
+
+# 5. Editing escapes values and keeps unrelated keys.
+git config --file "$HOME/.gitconfig-client" core.sshCommand 'ssh -i ~/.ssh/id_client'
+printf '%s\n' 'Edited #1 ; Name' "$CLIENT_EMAIL" | run edit client >/dev/null
+assert_equals "$(git config --file "$HOME/.gitconfig-client" --get user.name)" 'Edited #1 ; Name'
+assert_equals "$(git -C "$repo_client" config user.name)" 'Edited #1 ; Name'
+assert_equals "$(git config --file "$HOME/.gitconfig-client" --get core.sshCommand)" 'ssh -i ~/.ssh/id_client'
+
+# 6. Re-running add for an existing label attaches another folder; remove then
+# previews and removes every rule for that identity.
+printf '%s\n' 'work' 'y' "$HOME/Projects/Other Work/" 'y' | run add >/dev/null
+[ -d "$HOME/Projects/Other Work" ] || fail "test setup missing Other Work"
+grep -Fq 'gitdir/i:~/Projects/Other Work/' "$HOME/.gitconfig.identities" || fail "second folder rule was not added"
+repo_other_work="$HOME/Projects/Other Work/repo"
+mkdir -p "$repo_other_work"
+git init -q "$repo_other_work"
+assert_equals "$(git -C "$repo_other_work" config user.email)" "$WORK_EMAIL"
+
+remove_out="$(printf '%s\n' 'y' | run remove work)"
+printf '%s\n' "$remove_out" | grep -Fq "config: $HOME/.gitconfig-work" || fail "remove preview omitted the identity file"
+printf '%s\n' "$remove_out" | grep -Fq '~/Projects/My Work/' || fail "remove preview omitted the first rule"
+printf '%s\n' "$remove_out" | grep -Fq '~/Projects/Other Work/' || fail "remove preview omitted the second rule"
+[ ! -e "$HOME/.gitconfig-work" ] || fail "remove kept the identity file"
+if grep -Fq '.gitconfig-work' "$HOME/.gitconfig.identities"; then
+  fail "remove left a rule pointing at the removed identity"
+fi
+assert_equals "$(git -C "$repo_work" config user.email)" "$PARENT_EMAIL"
+assert_equals "$(git -C "$repo_client" config user.email)" "$CLIENT_EMAIL"
+run validate >/dev/null
+
+# 7. validate reports malformed git config instead of declaring it valid.
+cp "$HOME/.gitconfig.identities" "$tmp/identities.good"
+printf '\n[includeIf "gitdir/i:/broken/"\n' >> "$HOME/.gitconfig.identities"
+if bad_out="$(run validate 2>&1)"; then
+  fail "validate accepted a malformed identities file"
+fi
+printf '%s\n' "$bad_out" | grep -Fq 'not valid git config' || fail "validate did not explain the malformed file"
+mv "$tmp/identities.good" "$HOME/.gitconfig.identities"
+
+echo "git-add-identity tests passed."
