@@ -92,7 +92,7 @@ check_folder_conflicts() {
   done < <(get_rules)
 }
 add_identity() {
-  [[ -f "$HOME/.gitconfig.local" ]] || die "~/.gitconfig.local does not exist; run script/bootstrap first"
+  [[ -f "$HOME/.gitconfig.local" ]] || die "$HOME/.gitconfig.local does not exist; run script/bootstrap first"
   local label cfg_file answer
   printf "Label (e.g. work): "
   IFS= read -r label || die "could not read label"
