@@ -157,13 +157,19 @@ local-restore "dotfiles: other-machine"   # restore another machine's backup
 
 ## git identities
 
-The primary identity is set during bootstrap; if you only ever commit as one identity, that's all you need - the machinery below is optional and silently ignored when unused. For a folder-scoped identity (e.g. a different author for work projects):
+The primary identity is set during bootstrap; if you only ever commit as one identity, that's all you need. Folder-scoped identities are optional and managed with `bin/git-add-identity`:
 
 ```sh
-bin/git-add-identity
+bin/git-add-identity                 # add an identity (interactive)
+bin/git-add-identity list            # list folder rules and config files
+bin/git-add-identity edit work       # change the name/email for an identity
+bin/git-add-identity remove work     # remove the identity and all its folder rules
+bin/git-add-identity validate        # check config files, folders and rule conflicts
 ```
 
-This creates `~/.gitconfig-<label>` and appends an `[includeIf "gitdir/i:..."]` block to `~/.gitconfig.identities`, so commits under that folder automatically use the right identity (`/i` = case-insensitive matching). Re-run it with an existing label to add another folder for the same identity. The script refuses non-existent folders and a label whose config file went missing - both would otherwise fail silently. Both files are included in `local-backup`, so a reinstall gets them back.
+Each identity lives in `~/.gitconfig-<label>`; its folder rules live in `~/.gitconfig.identities` as `[includeIf "gitdir/i:..."]` blocks. Git then applies the matching name/email automatically (`/i` means case-insensitive path matching). Re-run the interactive add command with an existing label to attach another folder to that identity. Labels are restricted to letters, numbers, dots, underscores and hyphens.
+
+The manager rejects duplicate folder assignments, warns before adding overlapping folder rules, and validates stale paths or missing identity files. `remove` removes every rule that points to the selected identity as well as its config file. The identity files remain machine-local and are included in `local-backup`, so a reinstall gets them back.
 
 > **Note**: this scopes *commit authorship* (name/email), not SSH authentication or signing. If your identities use different SSH keys in 1Password, select the right key per host in `$HOME/.ssh/config.local`.
 

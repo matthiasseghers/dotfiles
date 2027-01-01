@@ -1,92 +1,208 @@
 #!/usr/bin/env bash
 #
-# git-add-identity - add a folder-scoped git identity
-#
-# Usage: git-add-identity
-#
-# Prompts for a label, name, email, and folder path.
-# Creates ~/.gitconfig-<label> and appends an [includeIf] block to ~/.gitconfig.identities.
-# Re-run with an existing label to add another folder for that same identity.
+# Manage folder-scoped Git identities.
+# Usage: git-add-identity [add|list|edit LABEL|remove LABEL|validate]
 
-set -e
-
+set -euo pipefail
 GITCONFIG_IDENTITIES="$HOME/.gitconfig.identities"
 
-if [ ! -f "$HOME/.gitconfig.local" ]; then
-  echo "Error: ~/.gitconfig.local does not exist. Run script/bootstrap first."
-  exit 1
-fi
-
-# Prompt for a folder, expand ~, ensure a trailing slash, and require that it
-# exists. A typo'd path means the identity silently never applies - git does
-# not warn about [includeIf] blocks that match nothing.
-read_folder () {
+die() { printf 'Error: %s\n' "$*" >&2; exit 1; }
+valid_label() {
+  [[ "$1" =~ ^[A-Za-z0-9._-]+$ ]] || die "invalid label '$1' (use letters, numbers, dot, underscore, or hyphen)"
+}
+identity_file() { printf '%s/.gitconfig-%s\n' "$HOME" "$1"; }
+get_rules() {
+  [[ -f "$GITCONFIG_IDENTITIES" ]] || return 0
+  git config --file "$GITCONFIG_IDENTITIES" --get-regexp '^includeIf\..*\.path$' 2>/dev/null || true
+}
+identity_is_referenced() {
+  local wanted="$1" key target
+  while read -r key target; do
+    [[ -n "${key:-}" ]] || continue
+    target="${target/#\~/$HOME}"
+    [[ "$target" == "$wanted" ]] && return 0
+  done < <(get_rules)
+  return 1
+}
+read_details() {
+  printf "Name: "
+  IFS= read -r name || die "could not read name"
+  [[ -n "$name" ]] || die "name cannot be empty"
+  printf "Email: "
+  IFS= read -r email || die "could not read email"
+  [[ "$email" == *@*.* ]] || die "enter a valid-looking email address"
+}
+read_folder() {
+  local entered
   printf "Folder path (e.g. ~/Projects/Work/): "
-  read -r folder
-  folder="${folder/#\~/$HOME}"
-  folder="${folder%/}/"
-  if [ ! -d "$folder" ]; then
-    echo "Error: folder '$folder' does not exist."
-    exit 1
+  IFS= read -r entered || die "could not read folder path"
+  entered="${entered/#\~/$HOME}"
+  [[ -d "$entered" ]] || die "folder '$entered' does not exist"
+  folder="$(cd "$entered" && pwd -P)/"
+}
+usage() {
+  cat <<'EOF'
+Usage:
+  git-add-identity [add]       Add an identity or another folder (interactive)
+  git-add-identity list        List configured identities and folders
+  git-add-identity edit LABEL  Change an identity's name and email
+  git-add-identity remove LABEL
+                              Remove an identity and all its folder rules
+  git-add-identity validate    Check files, folders, and duplicate/overlapping rules
+EOF
+}
+list_identities() {
+  [[ -f "$GITCONFIG_IDENTITIES" ]] || { echo "No folder-scoped identities configured."; return 0; }
+  local key target condition found=0
+  while read -r key target; do
+    [[ -n "${key:-}" ]] || continue
+    condition="${key#includeif.}"
+    condition="${condition%.path}"
+    target="${target/#\~/$HOME}"
+    printf '%-48s %s\n' "$condition" "$target"
+    found=1
+  done < <(get_rules)
+  [[ "$found" -eq 1 ]] || echo "No folder-scoped identity rules configured."
+}
+check_folder_conflicts() {
+  local candidate="$1" own_config="$2"
+  local key target condition existing answer
+  while read -r key target; do
+    [[ -n "${key:-}" ]] || continue
+    condition="${key#includeif.}"
+    condition="${condition%.path}"
+    case "$condition" in
+      gitdir/i:*) existing="${condition#gitdir/i:}" ;;
+      gitdir:*) existing="${condition#gitdir:}" ;;
+      *) continue ;;
+    esac
+    existing="${existing/#\~/$HOME}"
+    target="${target/#\~/$HOME}"
+    if [[ "$target" == "$own_config" ]]; then
+      [[ "$existing" == "$candidate" ]] && die "folder '$candidate' is already mapped to this identity"
+      continue
+    fi
+    [[ "$existing" == "$candidate" ]] && die "folder '$candidate' is already mapped to another identity ($target)"
+    if [[ "$existing" == "$candidate"* || "$candidate" == "$existing"* ]]; then
+      printf "Warning: folder rules overlap:\n  new: %s\n  existing: %s (%s)\n" "$candidate" "$existing" "$target"
+      printf "Add the overlapping rule anyway? [y/N] "
+      IFS= read -r answer || answer=""
+      case "$answer" in y|Y) ;; *) die "overlapping folder rule not added" ;; esac
+    fi
+  done < <(get_rules)
+}
+add_identity() {
+  [[ -f "$HOME/.gitconfig.local" ]] || die "~/.gitconfig.local does not exist; run script/bootstrap first"
+  local label cfg_file answer
+  printf "Label (e.g. work): "
+  IFS= read -r label || die "could not read label"
+  valid_label "$label"
+  cfg_file="$(identity_file "$label")"
+  if [[ -f "$cfg_file" ]]; then
+    echo "Identity '$label' already exists ($cfg_file)."
+    printf "Add another folder for identity '%s'? [y/N] " "$label"
+    IFS= read -r answer || answer=""
+    case "$answer" in y|Y) ;; *) echo "Nothing changed."; return 0 ;; esac
+  else
+    identity_is_referenced "$cfg_file" &&
+      die "$GITCONFIG_IDENTITIES references a missing $cfg_file; restore it or remove the stale rule"
+    read_details
   fi
-}
-
-# gitdir/i: matches case-insensitively - APFS is case-insensitive by default,
-# so a rule written with different casing than the folder on disk would never
-# fire under plain gitdir:.
-append_rule () {
-  cat >> "$GITCONFIG_IDENTITIES" <<EOF
-
-[includeIf "gitdir/i:$folder"]
-  path = $cfg_file
-EOF
-}
-
-printf "Label (e.g. work): "
-read -r label
-
-cfg_file="$HOME/.gitconfig-$label"
-
-if [ -f "$cfg_file" ]; then
-  # One identity often spans several folders (work client checkouts, private
-  # mirrors), so an existing label offers another rule instead of an error.
-  echo "Identity '$label' already exists (~/.gitconfig-$label)."
-  printf "Add another folder for identity '%s'? [y/N] " "$label"
-  read -r add_another
-  case "$add_another" in
-    y|Y) ;;
-    *)
-      echo "Nothing changed. Edit $GITCONFIG_IDENTITIES and ~/.gitconfig-$label manually to change it."
-      exit 0
-      ;;
-  esac
   read_folder
-  append_rule
-  echo "✓ Identity '$label' also applies to → $folder"
-  echo "  Config: $cfg_file (unchanged)"
-  exit 0
-elif grep -q "gitconfig-$label" "$GITCONFIG_IDENTITIES" 2>/dev/null; then
-  # A rule without its file is a broken state that another rule cannot fix.
-  echo "Error: ~/.gitconfig-$label is missing, but $GITCONFIG_IDENTITIES references it."
-  echo "Restore the file or remove the stale [includeIf] block, then re-run."
-  exit 1
-fi
-
-printf "Name: "
-read -r name
-
-printf "Email: "
-read -r email
-
-read_folder
-
-cat > "$cfg_file" <<EOF
-[user]
-  name = $name
-  email = $email
-EOF
-
-append_rule
-
-echo "✓ Identity '$label' added → $folder"
-echo "  Config: $cfg_file"
+  check_folder_conflicts "$folder" "$cfg_file"
+  if [[ ! -f "$cfg_file" ]]; then
+    printf '[user]\n  name = %s\n  email = %s\n' "$name" "$email" > "$cfg_file"
+    chmod 600 "$cfg_file"
+  fi
+  touch "$GITCONFIG_IDENTITIES"
+  printf '\n[includeIf "gitdir/i:%s"]\n  path = %s\n' "$folder" "$cfg_file" >> "$GITCONFIG_IDENTITIES"
+  echo "Identity '$label' applies to $folder"
+}
+edit_identity() {
+  local label="$1" cfg_file
+  valid_label "$label"
+  cfg_file="$(identity_file "$label")"
+  [[ -f "$cfg_file" ]] || die "identity '$label' does not exist ($cfg_file)"
+  read_details
+  git config --file "$cfg_file" user.name "$name"
+  git config --file "$cfg_file" user.email "$email"
+  chmod 600 "$cfg_file"
+  echo "Updated identity '$label'."
+}
+remove_identity() {
+  local label="$1" cfg_file refs key target found=0 answer
+  valid_label "$label"
+  cfg_file="$(identity_file "$label")"
+  refs="$(get_rules)"
+  while read -r key target; do
+    [[ -n "${key:-}" ]] || continue
+    target="${target/#\~/$HOME}"
+    [[ "$target" == "$cfg_file" ]] && found=1
+  done <<< "$refs"
+  [[ -f "$cfg_file" || "$found" -eq 1 ]] || die "identity '$label' has no config file or folder rules"
+  printf "Remove identity '%s', its config file, and every folder rule pointing to it? [y/N] " "$label"
+  IFS= read -r answer || answer=""
+  case "$answer" in y|Y) ;; *) echo "Nothing changed."; return 0 ;; esac
+  while read -r key target; do
+    [[ -n "${key:-}" ]] || continue
+    target="${target/#\~/$HOME}"
+    if [[ "$target" == "$cfg_file" ]]; then
+      git config --file "$GITCONFIG_IDENTITIES" --unset-all "$key" || true
+    fi
+  done <<< "$refs"
+  rm -f "$cfg_file"
+  echo "Removed identity '$label' and its folder rules."
+}
+validate_identities() {
+  [[ -f "$GITCONFIG_IDENTITIES" ]] || { echo "No identity rules to validate."; return 0; }
+  local errors=0 key target condition folder name email i j
+  local -a targets=() folders=()
+  while read -r key target; do
+    [[ -n "${key:-}" ]] || continue
+    condition="${key#includeif.}"
+    condition="${condition%.path}"
+    case "$condition" in
+      gitdir/i:*) folder="${condition#gitdir/i:}" ;;
+      gitdir:*) folder="${condition#gitdir:}"; printf 'Warning: case-sensitive gitdir rule: %s\n' "$folder" ;;
+      *) printf 'Warning: unsupported includeIf condition: %s\n' "$condition"; continue ;;
+    esac
+    folder="${folder/#\~/$HOME}"
+    target="${target/#\~/$HOME}"
+    targets+=("$target")
+    folders+=("$folder")
+    if [[ ! -f "$target" ]]; then
+      printf 'Error: missing identity config: %s\n' "$target"; errors=$((errors + 1))
+    else
+      name="$(git config --file "$target" --get user.name || true)"
+      email="$(git config --file "$target" --get user.email || true)"
+      if [[ -z "$name" || -z "$email" ]]; then
+        printf 'Error: %s must define both user.name and user.email\n' "$target"; errors=$((errors + 1))
+      fi
+    fi
+    if [[ "$folder" == /* && "$folder" != *'*'* && "$folder" != *'?'* && ! -d "${folder%/}" ]]; then
+      printf 'Error: folder rule matches no existing directory: %s\n' "$folder"; errors=$((errors + 1))
+    fi
+  done < <(get_rules)
+  for ((i=0; i<${#folders[@]}; i++)); do
+    for ((j=i+1; j<${#folders[@]}; j++)); do
+      if [[ "${folders[i]}" == "${folders[j]}" ]]; then
+        printf 'Error: duplicate folder rule: %s (%s, %s)\n' "${folders[i]}" "${targets[i]}" "${targets[j]}"
+        errors=$((errors + 1))
+      elif [[ "${folders[i]}" == "${folders[j]}"* || "${folders[j]}" == "${folders[i]}"* ]]; then
+        printf 'Warning: overlapping folder rules: %s and %s\n' "${folders[i]}" "${folders[j]}"
+      fi
+    done
+  done
+  [[ "$errors" -eq 0 ]] || { printf 'Validation failed: %s error(s).\n' "$errors"; return 1; }
+  echo "Git identity configuration is valid."
+}
+command="${1:-add}"
+case "$command" in
+  add) [[ "$#" -le 1 ]] || { usage; exit 2; }; add_identity ;;
+  list) [[ "$#" -eq 1 ]] || { usage; exit 2; }; list_identities ;;
+  edit) [[ "$#" -eq 2 ]] || { usage; exit 2; }; edit_identity "$2" ;;
+  remove) [[ "$#" -eq 2 ]] || { usage; exit 2; }; remove_identity "$2" ;;
+  validate) [[ "$#" -eq 1 ]] || { usage; exit 2; }; validate_identities ;;
+  -h|--help|help) usage ;;
+  *) usage >&2; exit 2 ;;
+esac
