@@ -51,14 +51,49 @@ local-backup () {
   # The default title carries this machine's hostname: a rename after a
   # backup orphans that Document, so local-restore then needs the old title.
   local title="${DOTFILES_BACKUP_NAME:-dotfiles: $(scutil --get LocalHostName)}"
+  local archive listing expected actual
+  archive="$(mktemp "${TMPDIR:-/tmp}/dotfiles-local-backup.XXXXXX")" || {
+    print -u2 "local-backup: could not create a temporary archive"
+    return 1
+  }
   print "local-backup: packing ${present[*]}"
+  # Build and verify the archive before it can replace the existing Document:
+  # a failed tar in the old pipe could silently leave a truncated backup.
+  if ! tar -czf "$archive" -C "$HOME" "${present[@]}"; then
+    print -u2 "local-backup: tar failed - nothing was uploaded"
+    rm -f "$archive"
+    return 1
+  fi
+  if ! gzip -t "$archive"; then
+    print -u2 "local-backup: archive failed gzip integrity check - nothing was uploaded"
+    rm -f "$archive"
+    return 1
+  fi
+  if ! listing="$(tar -tzf "$archive")"; then
+    print -u2 "local-backup: archive could not be read back - nothing was uploaded"
+    rm -f "$archive"
+    return 1
+  fi
+  expected="$(print -rl -- "${present[@]}" | LC_ALL=C sort)"
+  actual="$(print -r -- "$listing" | LC_ALL=C sort)"
+  if [[ "$actual" != "$expected" ]]; then
+    print -u2 "local-backup: archive contents do not match the packed files - nothing was uploaded"
+    rm -f "$archive"
+    return 1
+  fi
   local -a op_cmd
   if op item get "$title" >/dev/null 2>&1; then
     op_cmd=(op document edit "$title" - --file-name machine-local.tgz)
   else
     op_cmd=(op document create - --title "$title" --file-name machine-local.tgz)
   fi
-  tar -czf - -C "$HOME" "${present[@]}" | "$op_cmd[@]"
+  if ! "$op_cmd[@]" < "$archive"; then
+    print -u2 "local-backup: 1Password upload failed - no new backup was saved"
+    rm -f "$archive"
+    return 1
+  fi
+  rm -f "$archive"
+  print "local-backup: backed up ${#present} file(s) to '$title'"
 }
 
 # Restore a backup Document into $HOME (default: this machine's title;

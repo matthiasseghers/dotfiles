@@ -1,0 +1,132 @@
+#!/usr/bin/env bash
+#
+# Exercise 1password/functions.zsh local-backup with a stubbed op CLI:
+# successful archive contents, tar failure, corrupt archive, upload failure,
+# and the edit-vs-create path.
+
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/.." && pwd -P)"
+tmp="$(cd "$(mktemp -d)" && pwd -P)"
+trap 'rm -rf "$tmp"' EXIT
+
+export HOME="$tmp/home"
+export TMPDIR="$tmp/tmpdir"
+export DOTFILES_BACKUP_NAME='dotfiles: test'
+export OP_LOG="$tmp/op.log"
+export OP_CAPTURE="$tmp/captured.tgz"
+mkdir -p "$HOME/.ssh" "$HOME/.local/share/atuin" "$tmp/bin" "$TMPDIR"
+
+printf 'local' > "$HOME/.localrc"
+printf 'identities' > "$HOME/.gitconfig.identities"
+printf 'work' > "$HOME/.gitconfig-work"
+printf 'pub' > "$HOME/.ssh/id_ed25519.pub"
+printf 'private' > "$HOME/.ssh/id_ed25519"
+printf 'key' > "$HOME/.local/share/atuin/key"
+
+cat > "$tmp/bin/op" <<'STUB'
+#!/bin/sh
+printf '%s\n' "$*" >> "$OP_LOG"
+case "$1" in
+  item)
+    exit "${OP_ITEM_EXIT:-1}"
+    ;;
+  document)
+    if [ "${OP_DOCUMENT_FAIL:-0}" = "1" ]; then
+      exit 1
+    fi
+    cat > "$OP_CAPTURE"
+    exit 0
+    ;;
+  *)
+    exit 1
+    ;;
+esac
+STUB
+chmod +x "$tmp/bin/op"
+export PATH="$tmp/bin:$PATH"
+
+fail() { printf '%s\n' "$1" >&2; exit 1; }
+
+run_backup() {
+  zsh -c 'source "$1/1password/functions.zsh" || exit 1; local-backup' _ "$root"
+}
+
+run_backup_with_path() {
+  local prefix="$1"
+  env PATH="$prefix:$PATH" zsh -c 'source "$1/1password/functions.zsh" || exit 1; local-backup' _ "$root"
+}
+
+# 1. Successful backup: archive is built and uploaded; private key is excluded.
+: > "$OP_LOG"
+rm -f "$OP_CAPTURE"
+run_backup >/dev/null
+[ -s "$OP_CAPTURE" ] || fail "stub op did not receive the archive on stdin"
+grep -Fq 'item get dotfiles: test' "$OP_LOG" || fail "local-backup did not check for an existing Document"
+grep -Fq 'document create - --title dotfiles: test --file-name machine-local.tgz' "$OP_LOG" || fail "local-backup did not create the Document"
+tar -tzf "$OP_CAPTURE" | LC_ALL=C sort > "$tmp/actual.txt"
+printf '%s\n' '.gitconfig-work' '.gitconfig.identities' '.local/share/atuin/key' '.localrc' '.ssh/id_ed25519.pub' | LC_ALL=C sort > "$tmp/expected.txt"
+diff -u "$tmp/expected.txt" "$tmp/actual.txt" || fail "archive contents do not match the expected machine-local files"
+if tar -tzf "$OP_CAPTURE" | grep -Fxq '.ssh/id_ed25519'; then
+  fail "private SSH key was included in the archive"
+fi
+
+# 2. Existing Document uses edit; upload receives the same verified archive.
+export OP_ITEM_EXIT=0
+: > "$OP_LOG"
+rm -f "$OP_CAPTURE"
+run_backup >/dev/null
+grep -Fq 'document edit dotfiles: test - --file-name machine-local.tgz' "$OP_LOG" || fail "local-backup did not edit an existing Document"
+[ -s "$OP_CAPTURE" ] || fail "stub op did not receive the archive on edit"
+unset OP_ITEM_EXIT
+
+# 3. tar failure uploads nothing.
+mkdir -p "$tmp/failbin"
+cat > "$tmp/failbin/tar" <<'STUB'
+#!/bin/sh
+exit 1
+STUB
+chmod +x "$tmp/failbin/tar"
+: > "$OP_LOG"
+rm -f "$OP_CAPTURE"
+if run_backup_with_path "$tmp/failbin" >/dev/null 2>"$tmp/fail.err"; then
+  fail "local-backup should fail when tar fails"
+fi
+[ ! -e "$OP_CAPTURE" ] || fail "tar failure still reached op document"
+grep -Fq 'tar failed' "$tmp/fail.err" || fail "tar failure was not reported"
+
+# 4. A corrupt archive is rejected before any upload.
+mkdir -p "$tmp/badbin"
+cat > "$tmp/badbin/tar" <<'STUB'
+#!/bin/sh
+if [ "${1:-}" = "-czf" ]; then
+  printf 'not a gzip archive' > "$2"
+  exit 0
+fi
+exit 1
+STUB
+chmod +x "$tmp/badbin/tar"
+: > "$OP_LOG"
+rm -f "$OP_CAPTURE"
+if run_backup_with_path "$tmp/badbin" >/dev/null 2>"$tmp/bad.err"; then
+  fail "local-backup should reject a corrupt archive"
+fi
+[ ! -e "$OP_CAPTURE" ] || fail "corrupt archive still reached op document"
+if [ -s "$OP_LOG" ]; then
+  fail "corrupt archive should be rejected before calling op"
+fi
+grep -Fq 'gzip integrity check' "$tmp/bad.err" || fail "corrupt archive was not reported"
+
+# 5. Upload failure returns non-zero and cleans up the temporary archive.
+export OP_DOCUMENT_FAIL=1
+if run_backup >/dev/null 2>"$tmp/upload.err"; then
+  fail "local-backup should fail when op rejects the upload"
+fi
+grep -Fq 'upload failed' "$tmp/upload.err" || fail "upload failure was not reported"
+unset OP_DOCUMENT_FAIL
+
+if find "$TMPDIR" -type f | grep -q .; then
+  fail "temporary archive was left behind"
+fi
+
+echo "local-backup tests passed."
