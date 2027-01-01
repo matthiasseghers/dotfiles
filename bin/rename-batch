@@ -1,33 +1,124 @@
 #!/usr/bin/env bash
 #
 # rename-batch - bulk rename files using find-and-replace on filenames
-# Usage: rename-batch <find> <replace> [directory]
+# Usage: rename-batch [-n|--dry-run] <find> <replace> [directory]
 
 set -euo pipefail
 
-FIND="${1:-}"
-REPLACE="${2:-}"
+usage() {
+  echo "Usage: rename-batch [-n|--dry-run] <find> <replace> [directory]" >&2
+  echo "  Replaces all occurrences of <find> in filenames under [directory]" >&2
+  echo "  Example: rename-batch ' ' '_' ./downloads" >&2
+}
+
+# Bash 3.2's ${var//"$find"/"$replace"} keeps the quotes in the output, and
+# bash 5.2 gives '&' in the replacement a special meaning. Build the result
+# with literal prefix/suffix removals instead so both versions behave alike.
+replace_all() {
+  local input="$1" find="$2" replace="$3" out=""
+  while [[ "$input" == *"$find"* ]]; do
+    out="${out}${input%%"$find"*}$replace"
+    input="${input#*"$find"}"
+  done
+  printf '%s' "${out}${input}"
+}
+
+DRY_RUN=false
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -n|--dry-run)
+      DRY_RUN=true
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    --)
+      shift
+      break
+      ;;
+    -*)
+      echo "Unknown option: $1" >&2
+      usage
+      exit 1
+      ;;
+    *)
+      break
+      ;;
+  esac
+done
+
+if [[ $# -lt 2 || $# -gt 3 ]]; then
+  usage
+  exit 1
+fi
+
+FIND="$1"
+REPLACE="$2"
 DIR="${3:-.}"
 
 if [[ -z "$FIND" || -z "$REPLACE" ]]; then
-  echo "Usage: rename-batch <find> <replace> [directory]" >&2
-  echo "  Replaces all occurrences of <find> in filenames under [directory]" >&2
-  echo "  Example: rename-batch ' ' '_' ./downloads" >&2
+  usage
+  exit 1
+fi
+
+if [[ ! -d "$DIR" ]]; then
+  echo "rename-batch: not a directory: $DIR" >&2
+  exit 1
+fi
+
+SOURCES=()
+DESTS=()
+NEWBASES=()
+COLLISIONS=0
+
+# Build and validate the whole plan before touching a single file.
+while IFS= read -r -d '' file; do
+  dir=$(dirname "$file")
+  base=$(basename "$file")
+  newbase=$(replace_all "$base" "$FIND" "$REPLACE")
+  if [[ "$base" == "$newbase" ]]; then
+    continue
+  fi
+  dest="$dir/$newbase"
+  if [[ -e "$dest" || -L "$dest" ]]; then
+    printf 'Collision: destination already exists: %s\n' "$dest" >&2
+    COLLISIONS=$((COLLISIONS + 1))
+  fi
+  for ((i = 0; i < ${#DESTS[@]}; i++)); do
+    if [[ "${DESTS[i]}" == "$dest" ]]; then
+      printf 'Collision: two files would be renamed to: %s\n' "$dest" >&2
+      COLLISIONS=$((COLLISIONS + 1))
+      break
+    fi
+  done
+  SOURCES+=("$file")
+  DESTS+=("$dest")
+  NEWBASES+=("$newbase")
+done < <(find "$DIR" -maxdepth 1 -type f -print0 | sort -z)
+
+if [[ "$COLLISIONS" -gt 0 ]]; then
+  echo "Aborted: $COLLISIONS collision(s); no files were renamed." >&2
   exit 1
 fi
 
 COUNT=0
-
-while IFS= read -r -d '' file; do
-  dir=$(dirname "$file")
-  base=$(basename "$file")
-  newbase="${base//"$FIND"/"$REPLACE"}"
-  if [[ "$base" != "$newbase" ]]; then
-    mv -- "$file" "$dir/$newbase"
-    echo "  $base  →  $newbase"
-    COUNT=$((COUNT + 1))
+for ((i = 0; i < ${#SOURCES[@]}; i++)); do
+  base=$(basename "${SOURCES[i]}")
+  newbase="${NEWBASES[i]}"
+  if [[ "$DRY_RUN" == "true" ]]; then
+    printf '  %s  →  %s (dry-run)\n' "$base" "$newbase"
+  else
+    mv -- "${SOURCES[i]}" "${DESTS[i]}"
+    printf '  %s  →  %s\n' "$base" "$newbase"
   fi
-done < <(find "$DIR" -maxdepth 1 -type f -print0 | sort -z)
+  COUNT=$((COUNT + 1))
+done
 
 echo ""
-echo "Renamed $COUNT file(s)."
+if [[ "$DRY_RUN" == "true" ]]; then
+  echo "Would rename $COUNT file(s)."
+else
+  echo "Renamed $COUNT file(s)."
+fi

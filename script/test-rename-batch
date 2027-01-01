@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+#
+# Exercise bin/rename-batch under the system bash: literal replacement and
+# preflight collision checks.
+
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/.." && pwd -P)"
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+script="$root/bin/rename-batch"
+
+fail() { printf '%s\n' "$1" >&2; exit 1; }
+
+mkdir -p "$tmp/basic"
+printf 'a' > "$tmp/basic/my file.txt"
+printf 'b' > "$tmp/basic/second file.txt"
+/bin/bash "$script" ' ' '_' "$tmp/basic" >/dev/null
+[ -f "$tmp/basic/my_file.txt" ] || fail "space replacement failed for first file"
+[ -f "$tmp/basic/second_file.txt" ] || fail "space replacement failed for second file"
+[ ! -e "$tmp/basic/my file.txt" ] || fail "old filename still exists"
+
+mkdir -p "$tmp/literal"
+printf 'x' > "$tmp/literal/a*b.txt"
+printf 'y' > "$tmp/literal/a&b.txt"
+/bin/bash "$script" '*' 'X' "$tmp/literal" >/dev/null
+[ -f "$tmp/literal/aXb.txt" ] || fail "literal '*' replacement failed"
+/bin/bash "$script" '&' 'Y' "$tmp/literal" >/dev/null
+[ -f "$tmp/literal/aYb.txt" ] || fail "literal '&' replacement failed"
+
+mkdir -p "$tmp/collide"
+printf 'one' > "$tmp/collide/a b.txt"
+printf 'two' > "$tmp/collide/a_b.txt"
+if /bin/bash "$script" ' ' '_' "$tmp/collide" >/dev/null 2>&1; then
+  fail "expected an existing destination to abort the batch"
+fi
+[ -f "$tmp/collide/a b.txt" ] || fail "existing-destination collision renamed the source"
+[ -f "$tmp/collide/a_b.txt" ] || fail "existing-destination collision removed the destination"
+[ "$(cat "$tmp/collide/a b.txt")" = "one" ] || fail "existing-destination collision changed source contents"
+[ "$(cat "$tmp/collide/a_b.txt")" = "two" ] || fail "existing-destination collision changed destination contents"
+
+mkdir -p "$tmp/dupe"
+printf '1' > "$tmp/dupe/abab.txt"
+printf '2' > "$tmp/dupe/aab.txt"
+if /bin/bash "$script" 'ab' 'a' "$tmp/dupe" >/dev/null 2>&1; then
+  fail "expected duplicate destinations to abort the batch"
+fi
+[ -f "$tmp/dupe/abab.txt" ] || fail "duplicate-destination check renamed the first source"
+[ -f "$tmp/dupe/aab.txt" ] || fail "duplicate-destination check renamed the second source"
+
+mkdir -p "$tmp/dry"
+printf '1' > "$tmp/dry/one two.txt"
+/bin/bash "$script" --dry-run ' ' '_' "$tmp/dry" >/dev/null
+[ -f "$tmp/dry/one two.txt" ] || fail "dry run changed the source filename"
+[ ! -e "$tmp/dry/one_two.txt" ] || fail "dry run performed a rename"
+
+echo "rename-batch tests passed."

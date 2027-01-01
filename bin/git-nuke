@@ -8,5 +8,27 @@
 #
 #   git nuke add-git-nuke
 
-git branch -D "$1"
-git push origin :"$1"
+set -eu
+
+if [ "$#" -ne 1 ] || [ -z "$1" ]; then
+  echo "Usage: git nuke <branch>" >&2
+  exit 1
+fi
+
+branch="$1"
+
+# An empty or option-like argument must never reach `git push origin :`,
+# which would push every matching branch.
+case "$branch" in
+  -*) echo "git nuke: invalid branch name '$branch'" >&2; exit 1 ;;
+esac
+
+if ! git rev-parse --verify --quiet "refs/heads/$branch" >/dev/null; then
+  echo "git nuke: local branch '$branch' does not exist" >&2
+  exit 1
+fi
+
+# Delete locally first: if that fails (current branch, worktree, ...),
+# the remote branch stays untouched.
+git branch -D -- "$branch"
+git push origin --delete "$branch"

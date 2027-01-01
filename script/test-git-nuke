@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+#
+# Exercise bin/git-nuke against a temporary local remote.
+
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/.." && pwd -P)"
+tmp="$(cd "$(mktemp -d)" && pwd -P)"
+trap 'rm -rf "$tmp"' EXIT
+
+export HOME="$tmp/home"
+export XDG_CONFIG_HOME="$HOME/.config"
+export GIT_CONFIG_GLOBAL="$HOME/.gitconfig"
+export GIT_CONFIG_NOSYSTEM=1
+unset GIT_DIR GIT_WORK_TREE
+mkdir -p "$HOME"
+
+fail() { printf '%s\n' "$1" >&2; exit 1; }
+
+git init -q --bare "$tmp/origin.git"
+git init -q "$tmp/repo"
+cd "$tmp/repo"
+git config user.name "Test User"
+git config user.email "test@example.com"
+git checkout -q -b main
+git commit -q --allow-empty -m init
+git remote add origin "$tmp/origin.git"
+git push -q -u origin main
+git checkout -q -b feat
+git commit -q --allow-empty -m feat
+git push -q -u origin feat
+git checkout -q main
+
+if /bin/sh "$root/bin/git-nuke" >/dev/null 2>&1; then
+  fail "git-nuke with no argument should fail"
+fi
+if /bin/sh "$root/bin/git-nuke" "" >/dev/null 2>&1; then
+  fail "git-nuke with an empty branch should fail"
+fi
+git show-ref --verify --quiet refs/heads/feat || fail "empty/absent argument removed the local branch"
+[ -n "$(git ls-remote --heads origin refs/heads/feat)" ] || fail "empty/absent argument removed the remote branch"
+
+if /bin/sh "$root/bin/git-nuke" does-not-exist >/dev/null 2>&1; then
+  fail "git-nuke should fail for a missing local branch"
+fi
+[ -n "$(git ls-remote --heads origin refs/heads/feat)" ] || fail "missing-branch run touched the remote"
+
+/bin/sh "$root/bin/git-nuke" feat >/dev/null
+if git show-ref --verify --quiet refs/heads/feat; then
+  fail "git-nuke did not delete the local branch"
+fi
+[ -z "$(git ls-remote --heads origin refs/heads/feat)" ] || fail "git-nuke did not delete the remote branch"
+[ -n "$(git ls-remote --heads origin refs/heads/main)" ] || fail "git-nuke deleted an unrelated remote branch"
+
+echo "git-nuke tests passed."
