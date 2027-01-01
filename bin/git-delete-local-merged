@@ -4,7 +4,7 @@
 
 set -euo pipefail
 
-default_branch=$(git symbolic-ref refs/remotes/origin/HEAD 2>/dev/null | sed 's@^refs/remotes/origin/@@')
+default_branch=$(git symbolic-ref refs/remotes/origin/HEAD 2>/dev/null | sed 's@^refs/remotes/origin/@@' || true)
 
 if [ -z "$default_branch" ]; then
   if git show-ref --verify --quiet refs/heads/main; then
@@ -19,16 +19,28 @@ if [ -z "$default_branch" ]; then
   exit 1
 fi
 
-branches=$(git branch --merged "$default_branch" \
-  | grep -v '^\*' \
-  | grep -vE '^[[:space:]]*('"$default_branch"'|master)[[:space:]]*$' \
-  || true)
+current_branch=$(git symbolic-ref --quiet --short HEAD 2>/dev/null || true)
+failed=0
+found=0
 
-if [ -z "$branches" ]; then
-  echo "No merged branches to delete."
-  exit 0
+# --format prints bare branch names without `*`/`+` prefixes or padding,
+# so names can be passed straight to git branch -d.
+while IFS= read -r branch; do
+  if [ -z "$branch" ]; then
+    continue
+  fi
+  if [ "$branch" = "$current_branch" ] || [ "$branch" = "$default_branch" ] || [ "$branch" = "master" ]; then
+    continue
+  fi
+  found=1
+  git branch -d -- "$branch" || failed=$((failed + 1))
+done < <(git branch --format='%(refname:short)' --merged "$default_branch")
+
+if [ "$failed" -ne 0 ]; then
+  echo "Failed to delete $failed merged branch(es)." >&2
+  exit 1
 fi
 
-while IFS= read -r branch; do
-  [ -n "$branch" ] && git branch -d "$branch"
-done <<< "$branches"
+if [ "$found" -eq 0 ]; then
+  echo "No merged branches to delete."
+fi

@@ -243,7 +243,10 @@ then
   info "installing dependencies"
   # The selected manager owns package setup. If MacPorts is missing, its
   # installer prints the manual prerequisite steps and topic installers still run.
-  if source bin/dot | while read -r data; do info "$data"; done
+  # Run bin/dot as a child process: sourcing it in a pipeline (or an if
+  # condition) disables errexit inside it, so failures before its last step
+  # would be ignored. pipefail turns bin/dot's exit status into the pipeline's.
+  if "$DOTFILES_ROOT/bin/dot" | while IFS= read -r data || [ -n "$data" ]; do info "$data"; done
   then
     success "dependencies installed"
   else

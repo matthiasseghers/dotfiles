@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+#
+# Exercise script/bootstrap end-to-end in a temporary copy with a sandboxed
+# HOME and stubbed macOS/dot steps: non-interactive success returns zero, and
+# a failing bin/dot step fails bootstrap instead of printing success.
+
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/.." && pwd -P)"
+tmp="$(cd "$(mktemp -d)" && pwd -P)"
+trap 'rm -rf "$tmp"' EXIT
+
+fail() { printf '%s\n' "$1" >&2; exit 1; }
+
+mkdir -p "$tmp/repo" "$tmp/stubs"
+rsync -a --exclude .git --exclude 'git/gitconfig.local.symlink' "$root/" "$tmp/repo/"
+
+for f in macos/set-defaults.sh macos/set-security-defaults.sh macos/set-hostname.sh; do
+  printf '#!/bin/sh\nexit 0\n' > "$tmp/repo/$f"
+  chmod +x "$tmp/repo/$f"
+done
+
+cat > "$tmp/stubs/uname" <<'STUB'
+#!/bin/sh
+case "${1:-}" in
+  -m) echo arm64 ;;
+  *) echo Darwin ;;
+esac
+STUB
+cat > "$tmp/stubs/sysctl" <<'STUB'
+#!/bin/sh
+echo 1
+STUB
+chmod +x "$tmp/stubs/uname" "$tmp/stubs/sysctl"
+
+run_bootstrap() {
+  local home="$1" log="$2"
+  mkdir -p "$home"
+  (
+    cd "$tmp/repo"
+    printf 'Test User\n[EMAIL]\n' | env PATH="$tmp/stubs:$PATH" HOME="$home" script/bootstrap > "$log" 2>&1
+  )
+}
+
+printf '#!/bin/sh\necho "stub dot ok"\nexit 0\n' > "$tmp/repo/bin/dot"
+chmod +x "$tmp/repo/bin/dot"
+run_bootstrap "$tmp/home-ok" "$tmp/ok.log" || { cat "$tmp/ok.log"; fail "bootstrap should exit zero on non-interactive success"; }
+grep -q 'All installed!' "$tmp/ok.log" || fail "bootstrap success output is missing the final marker"
+[ -f "$tmp/home-ok/.gitconfig.local" ] || fail "bootstrap did not create ~/.gitconfig.local from the piped prompts"
+if [ "$(git config --file "$tmp/home-ok/.gitconfig.local" --get user.name)" != "Test User" ]; then
+  fail "bootstrap did not write the prompt-supplied git name"
+fi
+
+printf '#!/bin/sh\necho "stub dot fails" >&2\nexit 1\n' > "$tmp/repo/bin/dot"
+chmod +x "$tmp/repo/bin/dot"
+rc=0
+run_bootstrap "$tmp/home-fail" "$tmp/fail.log" || rc=$?
+[ "$rc" -ne 0 ] || fail "bootstrap should exit non-zero when bin/dot fails"
+grep -q 'error installing dependencies' "$tmp/fail.log" || { cat "$tmp/fail.log"; fail "bootstrap did not report the dependency failure"; }
+if grep -q 'All installed!' "$tmp/fail.log"; then
+  fail "bootstrap printed success after a dependency failure"
+fi
+
+echo "bootstrap tests passed."

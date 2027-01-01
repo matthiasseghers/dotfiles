@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+#
+# Exercise bin/git-delete-local-merged: trimmed branch names, protected
+# branches, and continuing past a branch that cannot be deleted.
+
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/.." && pwd -P)"
+tmp="$(cd "$(mktemp -d)" && pwd -P)"
+trap 'rm -rf "$tmp"' EXIT
+
+export HOME="$tmp/home"
+export XDG_CONFIG_HOME="$HOME/.config"
+export GIT_CONFIG_GLOBAL="$HOME/.gitconfig"
+export GIT_CONFIG_NOSYSTEM=1
+unset GIT_DIR GIT_WORK_TREE
+mkdir -p "$HOME"
+
+fail() { printf '%s\n' "$1" >&2; exit 1; }
+
+git init -q "$tmp/repo"
+cd "$tmp/repo"
+git config user.name "Test User"
+git config user.email "test@example.com"
+git checkout -q -b main
+git commit -q --allow-empty -m init
+
+git checkout -q -b feature/merged main
+git commit -q --allow-empty -m merged
+git checkout -q main
+git merge -q --ff-only feature/merged
+
+git checkout -q -b feature/unmerged main
+git commit -q --allow-empty -m unmerged
+git checkout -q -b feature/current main
+git branch master main
+git branch feature/wt main
+git worktree add -q "$tmp/wt" feature/wt
+
+if /bin/bash "$root/bin/git-delete-local-merged" >/dev/null 2>&1; then
+  fail "expected a non-zero status while a branch is checked out in a worktree"
+fi
+if git show-ref --verify --quiet refs/heads/feature/merged; then
+  fail "merged branch was not deleted"
+fi
+git show-ref --verify --quiet refs/heads/feature/current || fail "current branch was deleted"
+git show-ref --verify --quiet refs/heads/feature/unmerged || fail "unmerged branch was deleted"
+git show-ref --verify --quiet refs/heads/feature/wt || fail "worktree branch was deleted"
+git show-ref --verify --quiet refs/heads/main || fail "default branch was deleted"
+git show-ref --verify --quiet refs/heads/master || fail "master branch was deleted"
+
+git worktree remove "$tmp/wt"
+/bin/bash "$root/bin/git-delete-local-merged" >/dev/null
+if git show-ref --verify --quiet refs/heads/feature/wt; then
+  fail "merged worktree branch was not deleted after the worktree was removed"
+fi
+git show-ref --verify --quiet refs/heads/feature/unmerged || fail "unmerged branch was deleted on second run"
+
+git checkout -q main
+git branch -D feature/current >/dev/null
+out="$(/bin/bash "$root/bin/git-delete-local-merged")"
+case "$out" in
+  *"No merged branches to delete."*) ;;
+  *) fail "expected the no-op message when nothing is left to delete" ;;
+esac
+
+echo "git-delete-local-merged tests passed."

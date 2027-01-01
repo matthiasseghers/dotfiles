@@ -31,9 +31,6 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      # bootstrap's final restart prompt hits EOF and exits 1 under set -e
-      # AFTER completing all work, so the "All installed!" marker is the
-      # success gate, not the exit code.
       - name: Full new-machine install
         run: |
           export HOME="$RUNNER_TEMP/sandbox-home"
@@ -42,8 +39,7 @@ jobs:
           mkdir -p "$HOME/Library"
           export HOMEBREW_NO_AUTO_UPDATE=1
           export HOMEBREW_NO_INSTALL_CLEANUP=1
-          printf 'CI Author\nci@example.com\n' | script/bootstrap > "$RUNNER_TEMP/bootstrap.log" 2>&1 || true
-          if ! grep -q 'All installed!' "$RUNNER_TEMP/bootstrap.log"; then
+          if ! printf 'CI Author\nci@example.com\n' | script/bootstrap > "$RUNNER_TEMP/bootstrap.log" 2>&1; then
             cat "$RUNNER_TEMP/bootstrap.log"
             exit 1
           fi
