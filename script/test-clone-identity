@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+#
+# Verify a first clone into an identity folder already uses that identity's
+# core.sshCommand (Git creates the new .git directory before connecting).
+
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/.." && pwd -P)"
+tmp="$(cd "$(mktemp -d)" && pwd -P)"
+trap 'rm -rf "$tmp"' EXIT
+
+export HOME="$tmp/home"
+export XDG_CONFIG_HOME="$HOME/.config"
+export GIT_CONFIG_GLOBAL="$HOME/.gitconfig"
+export GIT_CONFIG_NOSYSTEM=1
+unset GIT_DIR GIT_WORK_TREE
+
+mkdir -p "$HOME/Projects/Work" "$HOME/Other" "$HOME/.ssh" "$tmp/bin" "$tmp/keys"
+export PATH="$tmp/bin:$PATH"
+export SSH_LOG="$tmp/work-ssh.log"
+export OTHER_SSH_LOG="$tmp/other-ssh.log"
+
+fail() { printf '%s\n' "$1" >&2; exit 1; }
+
+cat > "$tmp/work-ssh" <<'STUB'
+#!/bin/sh
+printf '%s\n' "$*" >> "$SSH_LOG"
+exit 1
+STUB
+cat > "$tmp/bin/ssh" <<'STUB'
+#!/bin/sh
+printf '%s\n' "$*" >> "$OTHER_SSH_LOG"
+exit 1
+STUB
+chmod +x "$tmp/work-ssh" "$tmp/bin/ssh"
+
+ssh-keygen -q -t ed25519 -N '' -f "$tmp/keys/work" -C 'GitHub Work (mattsegh)'
+cp "$tmp/keys/work.pub" "$HOME/.ssh/id_work.pub"
+
+printf '[include]\n\tpath = ~/.gitconfig.identities\n' > "$HOME/.gitconfig"
+printf '\n[includeIf "gitdir/i:~/Projects/Work/"]\n  path = ~/.gitconfig-work\n' > "$HOME/.gitconfig.identities"
+git config --file "$HOME/.gitconfig-work" user.name "Work User"
+git config --file "$HOME/.gitconfig-work" user.email "work@example.test"
+git config --file "$HOME/.gitconfig-work" core.sshCommand "$tmp/work-ssh -i ~/.ssh/id_work.pub"
+
+rc=0
+git clone -q ssh://github.com/org/repo "$HOME/Projects/Work/clone" >/dev/null 2>&1 || rc=$?
+[ "$rc" -ne 0 ] || fail "fake ssh should have failed the clone"
+[ -f "$SSH_LOG" ] || fail "clone into the work folder did not use the work core.sshCommand"
+grep -Fq 'id_work.pub' "$SSH_LOG" || fail "first clone into the work folder did not use the work SSH key: $(cat "$SSH_LOG")"
+
+rc=0
+git clone -q ssh://github.com/org/repo "$HOME/Other/clone" >/dev/null 2>&1 || rc=$?
+[ "$rc" -ne 0 ] || fail "fake ssh should have failed the clone"
+[ -f "$OTHER_SSH_LOG" ] || fail "clone outside an identity folder did not invoke ssh"
+if grep -Fq 'id_work.pub' "$OTHER_SSH_LOG"; then
+  fail "clone outside the work folder unexpectedly used the work SSH key"
+fi
+
+echo "first-clone identity SSH test passed."

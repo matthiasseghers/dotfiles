@@ -1,0 +1,169 @@
+#!/usr/bin/env bash
+#
+# Exercise the SSH key picker in bin/git-add-identity with a fake agent:
+# names/filenames/fingerprints, canonical file reuse, creating missing files,
+# rotation, shared-key warnings, custom sshCommand preservation, path input,
+# unavailable agent and remove never deleting key files.
+
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/.." && pwd -P)"
+tmp="$(cd "$(mktemp -d)" && pwd -P)"
+trap 'rm -rf "$tmp"' EXIT
+
+export HOME="$tmp/home"
+export XDG_CONFIG_HOME="$HOME/.config"
+export GIT_CONFIG_GLOBAL="$HOME/.gitconfig"
+export GIT_CONFIG_NOSYSTEM=1
+unset GIT_DIR GIT_WORK_TREE
+
+mkdir -p "$HOME/Projects/Personal" "$HOME/Projects/Work" "$HOME/Projects/Shared" \
+  "$HOME/Projects/Outside" "$HOME/Projects/LocalNone" "$HOME/keys" "$HOME/.ssh" \
+  "$tmp/bin" "$tmp/keys"
+printf '[user]\n\tname = Primary\n\temail = [EMAIL]\n' > "$HOME/.gitconfig.local"
+printf '[include]\n\tpath = ~/.gitconfig.local\n[include]\n\tpath = ~/.gitconfig.identities\n' > "$HOME/.gitconfig"
+
+export PATH="$tmp/bin:$PATH"
+export FAKE_AGENT_SOCKET="$tmp/agent.sock"
+export FAKE_AGENT_KEYS_FILE="$tmp/agent-keys"
+export FAKE_AGENT_MODE=ok
+
+cat > "$tmp/bin/ssh" <<'STUB'
+#!/bin/sh
+if [ "${1:-}" = "-G" ]; then
+  printf 'identityagent %s\n' "$FAKE_AGENT_SOCKET"
+  exit 0
+fi
+exit 1
+STUB
+cat > "$tmp/bin/ssh-add" <<'STUB'
+#!/bin/sh
+if [ "${1:-}" != "-L" ]; then
+  exit 1
+fi
+case "${FAKE_AGENT_MODE:-ok}" in
+  ok)
+    cat "$FAKE_AGENT_KEYS_FILE"
+    exit 0
+    ;;
+  unavailable)
+    printf 'Error connecting to agent: No such file or directory\n' >&2
+    exit 2
+    ;;
+  *)
+    exit 2
+    ;;
+esac
+STUB
+chmod +x "$tmp/bin/ssh" "$tmp/bin/ssh-add"
+
+AT='@'
+PERSONAL_EMAIL="personal${AT}example.test"
+WORK_EMAIL="work${AT}example.test"
+SHARED_EMAIL="shared${AT}example.test"
+OUTSIDE_EMAIL="outside${AT}example.test"
+NONE_EMAIL="none${AT}example.test"
+
+ssh-keygen -q -t ed25519 -N '' -f "$tmp/keys/personal" -C 'GitHub Personal (matthiasseghers)'
+ssh-keygen -q -t ed25519 -N '' -f "$tmp/keys/work" -C 'GitHub Work (mattsegh)'
+ssh-keygen -q -t ed25519 -N '' -f "$tmp/keys/extra" -C 'Local Extra'
+printf '%s\n%s\n' "$(cat "$tmp/keys/personal.pub")" "$(cat "$tmp/keys/work.pub")" > "$FAKE_AGENT_KEYS_FILE"
+cp "$tmp/keys/personal.pub" "$HOME/.ssh/id_personal_github.pub"
+cp "$tmp/keys/personal.pub" "$HOME/.ssh/github_personal.pub"
+cp "$tmp/keys/extra.pub" "$HOME/.ssh/local_extra.pub"
+cp "$tmp/keys/extra.pub" "$HOME/keys/custom.pub"
+
+bin="$root/bin/git-add-identity"
+run() { /bin/bash "$bin" "$@"; }
+fail() { printf '%s\n' "$1" >&2; exit 1; }
+assert_equals() {
+  if [[ "$1" != "$2" ]]; then
+    printf "Expected '%s', got '%s'\n" "$2" "$1" >&2
+    exit 1
+  fi
+}
+
+# 1. Add pers: menu shows agent name first, all duplicate filenames and the
+# fingerprint; the id_* file is chosen and written as a portable ~/ path.
+out="$(printf '%s\n' 'pers' 'Personal Name' "$PERSONAL_EMAIL" "$HOME/Projects/Personal/" '1' | run add 2>"$tmp/err")"
+case "$out" in *"GitHub Personal (matthiasseghers)"*) ;; *) fail "picker did not show the 1Password name: $out" ;; esac
+case "$out" in *"id_personal_github.pub"*) ;; *) fail "picker did not show id_personal_github.pub" ;; esac
+case "$out" in *"github_personal.pub"*) ;; *) fail "picker did not show the duplicate local filename" ;; esac
+case "$out" in *"SHA256:"*) ;; *) fail "picker did not show the fingerprint" ;; esac
+assert_equals "$(git config --file "$HOME/.gitconfig-pers" --get core.sshCommand)" \
+  'ssh -o IdentitiesOnly=yes -i ~/.ssh/id_personal_github.pub'
+grep -Fq 'ssh: ~/.ssh/id_personal_github.pub' <<< "$(run list)" || fail "list did not show the current key"
+
+# 2. Add work: no local file exists, so the picker creates one from the agent
+# public key and names it from the 1Password title.
+out="$(printf '%s\n' 'work' 'Work Name' "$WORK_EMAIL" "$HOME/Projects/Work/" '2' | run add 2>"$tmp/err")"
+[[ -f "$HOME/.ssh/id_github_work_mattsegh.pub" ]] || fail "picker did not create the work public key file"
+cmp -s "$HOME/.ssh/id_github_work_mattsegh.pub" "$tmp/keys/work.pub" || fail "created work key differs"
+case "$out" in *"Created ~/.ssh/id_github_work_mattsegh.pub"*) ;; *) fail "picker did not report the created file: $out" ;; esac
+assert_equals "$(git config --file "$HOME/.gitconfig-work" --get core.sshCommand)" \
+  'ssh -o IdentitiesOnly=yes -i ~/.ssh/id_github_work_mattsegh.pub'
+
+# 3. Sharing a key warns but is allowed.
+out="$(printf '%s\n' 'shared' 'Shared Name' "$SHARED_EMAIL" "$HOME/Projects/Shared/" '1' | run add 2>"$tmp/shared.err")"
+grep -Fq 'also assigned to: pers' "$tmp/shared.err" || fail "shared-key warning missing"
+assert_equals "$(git config --file "$HOME/.gitconfig-shared" --get core.sshCommand)" \
+  'ssh -o IdentitiesOnly=yes -i ~/.ssh/id_personal_github.pub'
+
+# 4. Edit defaults keep name, email and the current SSH key.
+out="$(printf '\n\nk\n' | run edit pers 2>"$tmp/edit.err")"
+case "$out" in *"Current SSH key: ~/.ssh/id_personal_github.pub"*) ;; *) fail "edit did not show current key: $out" ;; esac
+assert_equals "$(git config --file "$HOME/.gitconfig-pers" --get user.name)" "Personal Name"
+assert_equals "$(git config --file "$HOME/.gitconfig-pers" --get core.sshCommand)" \
+  'ssh -o IdentitiesOnly=yes -i ~/.ssh/id_personal_github.pub'
+
+# 5. Rotate work to the personal key without touching the old .pub file.
+out="$(printf '\n\n1\n' | run edit work 2>"$tmp/rot.err")"
+grep -Fq 'also assigned to: pers' "$tmp/rot.err" || fail "rotation shared-key warning missing: $(cat "$tmp/rot.err")"
+assert_equals "$(git config --file "$HOME/.gitconfig-work" --get core.sshCommand)" \
+  'ssh -o IdentitiesOnly=yes -i ~/.ssh/id_personal_github.pub'
+cmp -s "$HOME/.ssh/id_github_work_mattsegh.pub" "$tmp/keys/work.pub" || fail "rotation changed or deleted the old key file"
+
+# 6. Removing the assignment leaves the identity without core.sshCommand.
+printf '\n\nn\n' | run edit shared >/dev/null 2>"$tmp/no-key.err"
+if git config --file "$HOME/.gitconfig-shared" --get core.sshCommand >/dev/null 2>&1; then
+  fail "selecting no dedicated key did not remove core.sshCommand"
+fi
+[[ -f "$HOME/.ssh/id_personal_github.pub" ]] || fail "removing the assignment deleted a key file"
+
+# 7. Custom sshCommand is preserved unless explicitly confirmed.
+git config --file "$HOME/.gitconfig-shared" core.sshCommand 'ssh -i ~/.ssh/custom -o Foo=bar'
+if printf '\n\n1\nn\n' | run edit shared >/dev/null 2>"$tmp/custom-no.err"; then
+  fail "declining custom sshCommand replacement should abort"
+fi
+assert_equals "$(git config --file "$HOME/.gitconfig-shared" --get core.sshCommand)" 'ssh -i ~/.ssh/custom -o Foo=bar'
+assert_equals "$(git config --file "$HOME/.gitconfig-shared" --get user.name)" "Shared Name"
+printf '\n\n1\ny\n' | run edit shared >/dev/null 2>"$tmp/custom-yes.err"
+assert_equals "$(git config --file "$HOME/.gitconfig-shared" --get core.sshCommand)" \
+  'ssh -o IdentitiesOnly=yes -i ~/.ssh/id_personal_github.pub'
+
+git config --file "$HOME/.gitconfig-shared" core.sshCommand 'ssh -i ~/.ssh/custom -o Foo=bar'
+printf '\n\nk\n' | run edit shared >/dev/null 2>"$tmp/custom-keep.err"
+assert_equals "$(git config --file "$HOME/.gitconfig-shared" --get core.sshCommand)" 'ssh -i ~/.ssh/custom -o Foo=bar'
+
+# 8. The path option accepts a valid .pub outside ~/.ssh and writes a portable path.
+out="$(printf '%s\n' 'outside' 'Outside Name' "$OUTSIDE_EMAIL" "$HOME/Projects/Outside/" 'p' "$HOME/keys/custom.pub" | run add 2>"$tmp/outside.err")"
+grep -Fq 'outside ~/.ssh' "$tmp/outside.err" || fail "outside ~/.ssh warning missing"
+assert_equals "$(git config --file "$HOME/.gitconfig-outside" --get core.sshCommand)" \
+  'ssh -o IdentitiesOnly=yes -i ~/keys/custom.pub'
+
+# 9. Unavailable agent: the picker notes it and still allows "no key".
+export FAKE_AGENT_MODE=unavailable
+out="$(printf '%s\n' 'none' 'None Name' "$NONE_EMAIL" "$HOME/Projects/LocalNone/" 'n' | run add 2>"$tmp/none.err")"
+grep -Fq 'SSH agent unavailable' "$tmp/none.err" || fail "unavailable agent note missing"
+if git config --file "$HOME/.gitconfig-none" --get core.sshCommand >/dev/null 2>&1; then
+  fail "no dedicated key unexpectedly set core.sshCommand"
+fi
+export FAKE_AGENT_MODE=ok
+
+# 10. Removing an identity never deletes its SSH key file.
+printf 'y\n' | run remove work >/dev/null
+[[ ! -e "$HOME/.gitconfig-work" ]] || fail "remove kept the identity file"
+[[ -f "$HOME/.ssh/id_github_work_mattsegh.pub" ]] || fail "remove deleted the work SSH key file"
+[[ -f "$HOME/.ssh/id_personal_github.pub" ]] || fail "remove deleted the personal SSH key file"
+
+echo "git-add-identity SSH picker tests passed."
