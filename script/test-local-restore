@@ -1,0 +1,146 @@
+#!/usr/bin/env bash
+#
+# Exercise 1password/functions.zsh local-restore with a stubbed op CLI:
+# fresh restore, existing identical/same-key/unrelated files, conflicting files
+# stopping before writes, corrupt archive, failed download and temp cleanup.
+
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/.." && pwd -P)"
+tmp="$(cd "$(mktemp -d)" && pwd -P)"
+trap 'rm -rf "$tmp"' EXIT
+
+export FAKE_ARCHIVE="$tmp/archive.tgz"
+export DOTFILES_BACKUP_NAME='dotfiles: test'
+mkdir -p "$tmp/bin" "$tmp/keys" "$tmp/fixture/.ssh" "$tmp/fixture/.local/share/atuin" "$tmp/tmpdir"
+
+cat > "$tmp/bin/op" <<'STUB'
+#!/bin/sh
+if [ "${1:-}" = "document" ] && [ "${2:-}" = "get" ]; then
+  if [ "${OP_FAIL:-0}" = "1" ]; then
+    printf 'op document get failed\n' >&2
+    exit 1
+  fi
+  cat "$FAKE_ARCHIVE"
+  exit 0
+fi
+exit 1
+STUB
+chmod +x "$tmp/bin/op"
+export PATH="$tmp/bin:$PATH"
+
+fail() { printf '%s\n' "$1" >&2; exit 1; }
+assert_equals() {
+  if [[ "$1" != "$2" ]]; then
+    printf "Expected '%s', got '%s'\n" "$2" "$1" >&2
+    exit 1
+  fi
+}
+mode_of() {
+  case "$(uname -s)" in
+    Darwin) stat -f '%Lp' "$1" ;;
+    *) stat -c '%a' "$1" ;;
+  esac
+}
+
+ssh-keygen -q -t ed25519 -N '' -f "$tmp/keys/work" -C 'GitHub Work (mattsegh)'
+ssh-keygen -q -t ed25519 -N '' -f "$tmp/keys/personal" -C 'GitHub Personal (matthiasseghers)'
+ssh-keygen -q -t ed25519 -N '' -f "$tmp/keys/extra" -C 'Extra'
+printf 'local\n' > "$tmp/fixture/.localrc"
+printf 'identities\n' > "$tmp/fixture/.gitconfig.identities"
+cp "$tmp/keys/work.pub" "$tmp/fixture/.ssh/id_work.pub"
+cp "$tmp/keys/personal.pub" "$tmp/fixture/.ssh/id_personal.pub"
+printf 'atuin\n' > "$tmp/fixture/.local/share/atuin/key"
+tar -czf "$FAKE_ARCHIVE" -C "$tmp/fixture" \
+  .localrc .gitconfig.identities .ssh/id_work.pub .ssh/id_personal.pub .local/share/atuin/key
+
+run_restore() {
+  local home="$1" title="$2"
+  env HOME="$home" PATH="$tmp/bin:$PATH" TMPDIR="$tmp/tmpdir" \
+    FAKE_ARCHIVE="$FAKE_ARCHIVE" DOTFILES_BACKUP_NAME="$title" OP_FAIL="${OP_FAIL:-0}" \
+    zsh -c 'source "$1/1password/functions.zsh" || exit 1; local-restore "$2"' _ "$root" "$title"
+}
+
+# 1. Fresh HOME restores everything, with 600 files and a 700 ~/.ssh.
+home_a="$tmp/home-a"
+mkdir -p "$home_a"
+out="$(run_restore "$home_a" 'dotfiles: test')"
+[[ -f "$home_a/.localrc" ]] || fail "restore did not create .localrc"
+[[ -f "$home_a/.gitconfig.identities" ]] || fail "restore did not create .gitconfig.identities"
+[[ -f "$home_a/.ssh/id_work.pub" ]] || fail "restore did not create the work public key"
+[[ -f "$home_a/.ssh/id_personal.pub" ]] || fail "restore did not create the personal public key"
+[[ -f "$home_a/.local/share/atuin/key" ]] || fail "restore did not create the nested atuin key"
+assert_equals "$(mode_of "$home_a/.localrc")" "600"
+assert_equals "$(mode_of "$home_a/.ssh/id_work.pub")" "600"
+assert_equals "$(mode_of "$home_a/.ssh")" "700"
+case "$out" in *"restored:"*) ;; *) fail "restore did not report restored files" ;; esac
+
+# 2. Existing same-content, same-key (.pub with another comment) and unrelated
+# files are kept; only missing archive members are restored.
+home_b="$tmp/home-b"
+mkdir -p "$home_b/.ssh"
+printf 'local\n' > "$home_b/.localrc"
+awk '{print $1, $2, "Different Comment"}' "$tmp/keys/work.pub" > "$home_b/.ssh/id_work.pub"
+cp "$tmp/keys/extra.pub" "$home_b/.ssh/unrelated.pub"
+out="$(run_restore "$home_b" 'dotfiles: test')"
+[[ -f "$home_b/.gitconfig.identities" ]] || fail "restore skipped a missing file"
+[[ -f "$home_b/.ssh/id_personal.pub" ]] || fail "restore skipped a missing public key"
+assert_equals "$(cat "$home_b/.localrc")" "local"
+case "$(cat "$home_b/.ssh/id_work.pub")" in
+  *'Different Comment'*) ;;
+  *) fail "restore overwrote an existing same-key public key" ;;
+esac
+assert_equals "$(cat "$home_b/.ssh/unrelated.pub")" "$(cat "$tmp/keys/extra.pub")"
+case "$out" in *"already present, kept:"*"same key"*) ;; *) fail "restore did not report kept same-key file: $out" ;; esac
+case "$out" in *"identical"*) ;; *) fail "restore did not report kept identical file: $out" ;; esac
+
+# 3. A conflicting file stops the restore before any missing file is written.
+home_c="$tmp/home-c"
+mkdir -p "$home_c"
+printf 'different local\n' > "$home_c/.localrc"
+if out="$(run_restore "$home_c" 'dotfiles: test' 2>&1)"; then
+  fail "restore should refuse a conflicting existing file"
+fi
+case "$out" in *".localrc"*) ;; *) fail "conflict message did not name .localrc: $out" ;; esac
+assert_equals "$(cat "$home_c/.localrc")" "different local"
+[[ ! -e "$home_c/.gitconfig.identities" ]] || fail "restore wrote a file despite a conflict"
+[[ ! -e "$home_c/.ssh" ]] || fail "restore created ~/.ssh despite a conflict"
+
+# 4. A conflicting public key (different fingerprint) also stops everything.
+home_d="$tmp/home-d"
+mkdir -p "$home_d/.ssh"
+cp "$tmp/keys/personal.pub" "$home_d/.ssh/id_work.pub"
+before_pub="$(cat "$home_d/.ssh/id_work.pub")"
+if out="$(run_restore "$home_d" 'dotfiles: test' 2>&1)"; then
+  fail "restore should refuse a conflicting public key"
+fi
+case "$out" in *".ssh/id_work.pub"*) ;; *) fail "conflict message did not name the public key: $out" ;; esac
+assert_equals "$(cat "$home_d/.ssh/id_work.pub")" "$before_pub"
+[[ ! -e "$home_d/.localrc" ]] || fail "restore wrote a file despite a public key conflict"
+
+# 5. Corrupt archive and failed download do not write anything.
+home_e="$tmp/home-e"
+mkdir -p "$home_e"
+printf 'not a gzip archive' > "$tmp/corrupt.tgz"
+saved_archive="$FAKE_ARCHIVE"
+FAKE_ARCHIVE="$tmp/corrupt.tgz"
+if out="$(run_restore "$home_e" 'dotfiles: test' 2>&1)"; then
+  fail "restore should reject a corrupt archive"
+fi
+FAKE_ARCHIVE="$saved_archive"
+case "$out" in *"gzip"*) ;; *) fail "corrupt archive error missing: $out" ;; esac
+[[ ! -e "$home_e/.localrc" ]] || fail "restore wrote files from a corrupt archive"
+
+home_f="$tmp/home-f"
+mkdir -p "$home_f"
+if out="$(OP_FAIL=1 run_restore "$home_f" 'dotfiles: test' 2>&1)"; then
+  fail "restore should fail when op document get fails"
+fi
+case "$out" in *"could not download"*) ;; *) fail "download failure error missing: $out" ;; esac
+[[ ! -e "$home_f/.localrc" ]] || fail "restore wrote files after a failed download"
+
+if find "$tmp/tmpdir" -mindepth 1 -print -quit | grep -q .; then
+  fail "local-restore left temporary files behind"
+fi
+
+echo "local-restore tests passed."

@@ -96,38 +96,110 @@ local-backup () {
   print "local-backup: backed up ${#present} file(s) to '$title'"
 }
 
+_local_same_pub_key () {
+  local a="$1" b="$2" fa fb
+  fa="$(ssh-keygen -lf "$a" 2>/dev/null | awk '{print $2; exit}')" || return 1
+  fb="$(ssh-keygen -lf "$b" 2>/dev/null | awk '{print $2; exit}')" || return 1
+  [[ -n $fa && $fa == $fb ]]
+}
+
 # Restore a backup Document into $HOME (default: this machine's title;
 # pass another machine's title to restore that backup instead).
-# Refuses to overwrite existing files - move them aside first.
+# Existing files are kept when identical (or the same SSH public key);
+# any other conflict stops the restore before anything is written.
 local-restore () {
   local title="${1:-${DOTFILES_BACKUP_NAME:-dotfiles: $(scutil --get LocalHostName)}}"
-  local f tar_status=0
-  local -a existing=()
-  local -a globbed=("${(@f)$(_local_backup_glob_matches)}")
-  for f in $_local_backup_files; do
-    [[ -e $HOME/$f ]] && existing+=("$f")
-    mkdir -p "$HOME/${f:h}"
-  done
-  # Identity files are already in $HOME; only existing ones can conflict.
-  for f in ${globbed:#}; do existing+=("$f"); done
-  if (( $#existing )); then
-    print -u2 "local-restore: refusing to overwrite: ${existing[*]} - move aside and re-run"
+  local archive tmpdir listing member target temp_member f
+  local -a entries=() missing=() kept=() conflicts=() invalid=()
+  archive="$(mktemp "${TMPDIR:-/tmp}/dotfiles-local-restore.XXXXXX")" || {
+    print -u2 "local-restore: could not create a temporary archive"
+    return 1
+  }
+  tmpdir="$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-local-restore.XXXXXX")" || {
+    print -u2 "local-restore: could not create a temporary directory"
+    rm -f "$archive"
+    return 1
+  }
+  if ! op document get "$title" > "$archive"; then
+    print -u2 "local-restore: could not download '$title' from 1Password"
+    rm -f "$archive"
+    rm -rf "$tmpdir"
     return 1
   fi
-  print "local-restore: restoring $title"
-  op document get "$title" | tar -xzkf - -C "$HOME"
-  tar_status=$?
-  # $pipestatus[1] is op's exit status; without this a failed `op document
-  # get` would look like a successful (empty) restore, because bsdtar
-  # exits 0 on empty input.
-  (( pipestatus[1] )) && tar_status=$pipestatus[1]
-  # Recompute the glob matches: on a fresh machine nothing matched before
-  # the extraction, so the pre-restore list would miss the restored files.
-  local -a restored=("${(@f)$(_local_backup_glob_matches)}")
-  for f in $_local_backup_files ${restored:#}; do
-    [[ -f $HOME/$f ]] && chmod 600 "$HOME/$f"
+  if ! gzip -t "$archive"; then
+    print -u2 "local-restore: downloaded archive failed the gzip integrity check"
+    rm -f "$archive"
+    rm -rf "$tmpdir"
+    return 1
+  fi
+  if ! listing="$(tar -tzf "$archive")"; then
+    print -u2 "local-restore: downloaded archive could not be read"
+    rm -f "$archive"
+    rm -rf "$tmpdir"
+    return 1
+  fi
+  entries=("${(@f)listing}")
+
+  temp_member="$tmpdir/member"
+  for member in "${entries[@]}"; do
+    [[ -n $member ]] || continue
+    if [[ $member == /* || $member == .. || $member == ../* || $member == */../* || $member == */.. ]]; then
+      invalid+=("$member")
+      continue
+    fi
+    target="$HOME/$member"
+    if [[ -e $target || -L $target ]]; then
+      if ! tar -xzOf "$archive" "$member" > "$temp_member"; then
+        invalid+=("$member")
+        continue
+      fi
+      if [[ -f $target ]] && cmp -s "$target" "$temp_member"; then
+        kept+=("$member (identical)")
+      elif [[ $member == *.pub && -f $target ]] && _local_same_pub_key "$target" "$temp_member"; then
+        kept+=("$member (same key)")
+      else
+        conflicts+=("$member")
+      fi
+    else
+      missing+=("$member")
+    fi
   done
-  # The mkdir -p above creates ~/.ssh at the umask default; ssh wants 700.
-  [[ -d $HOME/.ssh ]] && chmod 700 "$HOME/.ssh"
-  return $tar_status
+
+  if (( $#invalid > 0 )); then
+    print -u2 "local-restore: archive contains unsafe or unreadable entries: ${invalid[*]}"
+    print -u2 "Nothing was restored."
+    rm -f "$archive"
+    rm -rf "$tmpdir"
+    return 1
+  fi
+  if (( $#conflicts > 0 )); then
+    print -u2 "local-restore: refusing to overwrite conflicting files: ${conflicts[*]}"
+    print -u2 "Move them aside and re-run; nothing was restored."
+    rm -f "$archive"
+    rm -rf "$tmpdir"
+    return 1
+  fi
+
+  print "local-restore: restoring $title"
+  if (( $#missing > 0 )); then
+    if ! tar -xzf "$archive" -C "$HOME" "${missing[@]}"; then
+      print -u2 "local-restore: extraction failed"
+      rm -f "$archive"
+      rm -rf "$tmpdir"
+      return 1
+    fi
+  fi
+  for member in "${missing[@]}"; do
+    [[ -f "$HOME/$member" ]] && chmod 600 "$HOME/$member"
+  done
+  [[ -d "$HOME/.ssh" ]] && chmod 700 "$HOME/.ssh"
+  if (( $#missing > 0 )); then
+    print "local-restore: restored: ${missing[*]}"
+  fi
+  if (( $#kept > 0 )); then
+    print "local-restore: already present, kept: ${kept[*]}"
+  fi
+  rm -f "$archive"
+  rm -rf "$tmpdir"
+  return 0
 }
