@@ -12,3 +12,6 @@ Host *
 
 # Machine-specific overrides (not committed; silently ignored if absent)
 Include ~/.ssh/config.local
+
+# Default github.com key, written by `git identity default`
+Include ~/.ssh/config.default

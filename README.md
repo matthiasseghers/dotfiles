@@ -125,6 +125,7 @@ These files are per machine and **never committed**:
 |---|---|---|
 | `~/.gitconfig.local` | Primary git identity (name + email) | `script/bootstrap` prompt |
 | `~/.gitconfig.identities` (+ `~/.gitconfig-*`) | Folder-scoped git identities (`includeIf` rules and SSH key choice) | `local-restore` (backed up), or `bin/git-identity` |
+| `~/.ssh/config.default` | Default `github.com` key outside identity folders | `local-restore`, or `git identity default` |
 | `~/.ssh/*.pub` | Public keys used by SSH; private keys stay in 1Password | `local-restore`, `ssh-key-sync`, or the `git-identity` key picker |
 | `$HOME/.ssh/config.local` | Machine-specific SSH hosts/overrides | `local-restore`, or your own password manager |
 | `~/.localgroups` | App group for this machine (`work`, `personal`, …) | you create it: `cp system/localgroups.example ~/.localgroups` - **not backed up** |
@@ -171,6 +172,7 @@ bin/git-identity edit work       # change name, email or SSH key
 bin/git-identity remove work     # remove the identity and all its folder rules
 bin/git-identity assign work ~/Projects/Side/    # use it in another folder
 bin/git-identity unassign ~/Projects/Side/       # detach that folder again
+bin/git-identity default                         # choose the github.com key used elsewhere
 bin/git-identity validate        # check files, folders, SSH keys and rule conflicts
 ```
 
@@ -186,7 +188,7 @@ Private keys stay in 1Password; SSH and Git only need the public `.pub` files pl
 
 - `bin/ssh-key-sync [--dry-run]` creates missing `~/.ssh/*.pub` files for every public key the agent offers. It reuses existing matching files, never overwrites or deletes, and fails safely if the agent is unavailable, empty, refusing or silent. It is optional: the `git-identity` picker creates the file for the key you select. Use it when something outside Git identities (for example `~/.ssh/config.local`) needs a public key file.
 - `local-restore` restores archived `.ssh/*.pub` files without overwriting conflicts; existing files with the same key are kept.
-- First cloning into an identity folder already uses that identity's key; a repository outside all identity folders has no chosen key and may try keys in agent order.
+- First cloning into an identity folder already uses that identity's key; a repository outside all identity folders uses the default key from `git identity default`. Without one, SSH tries the agent keys in order. The default is stored in `~/.ssh/config.default` (backed up) and applies only to the host `github.com`, so host aliases are unaffected. An identity's key is offered before it.
 - If two identities share one key, a warning is shown but allowed. Rotating a key only changes the identity's `core.sshCommand`; the old `.pub` file is left in place until you delete it.
 
 > **Note**: `user.name`/`user.email` scope *commit authorship*; `core.sshCommand` selects the SSH authentication key. They are independent fields stored in the same identity file.
