@@ -57,8 +57,8 @@ jobs:
       - name: Utility tests (system bash)
         run: |
           /bin/bash script/test-bootstrap
-          /bin/bash script/test-git-add-identity
-          /bin/bash script/test-git-add-identity-ssh
+          /bin/bash script/test-git-identity
+          /bin/bash script/test-git-identity-ssh
           /bin/bash script/test-rename-batch
           /bin/bash script/test-git-nuke
           /bin/bash script/test-git-delete-local-merged

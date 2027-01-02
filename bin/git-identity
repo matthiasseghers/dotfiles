@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # Manage folder-scoped Git identities.
-# Usage: git-add-identity [add|list|edit LABEL|remove LABEL|validate]
+# Usage: git identity <command> (run without a command for help)
 
 set -euo pipefail
 GITCONFIG_IDENTITIES="$HOME/.gitconfig.identities"
@@ -53,7 +53,7 @@ rule_value() {
 ensure_identities_valid() {
   [[ -f "$GITCONFIG_IDENTITIES" ]] || return 0
   git config --file "$GITCONFIG_IDENTITIES" --list >/dev/null 2>&1 ||
-    die "$GITCONFIG_IDENTITIES is not valid git config; run bin/git-add-identity validate"
+    die "$GITCONFIG_IDENTITIES is not valid git config; run bin/git-identity validate"
 }
 
 condition_of_key() {
@@ -123,12 +123,12 @@ read_folder() {
 usage() {
   cat <<'EOF'
 Usage:
-  git-add-identity [add]       Add an identity or another folder (interactive)
-  git-add-identity list        List configured identities, folders and SSH keys
-  git-add-identity edit LABEL  Change an identity's name, email or SSH key
-  git-add-identity remove LABEL
+  git-identity add         Add an identity or another folder (interactive)
+  git-identity list        List configured identities, folders and SSH keys
+  git-identity edit LABEL  Change an identity's name, email or SSH key
+  git-identity remove LABEL
                               Remove an identity and all its folder rules
-  git-add-identity validate    Check files, folders, SSH keys and rule conflicts
+  git-identity validate    Check files, folders, SSH keys and rule conflicts
 EOF
 }
 
@@ -762,7 +762,7 @@ validate_identities() {
           esac
         fi
       else
-        printf 'Warning: custom core.sshCommand in %s (not managed by git-add-identity)\n' "$target"
+        printf 'Warning: custom core.sshCommand in %s (not managed by git-identity)\n' "$target"
       fi
     fi
     ssh_fps+=("$ssh_fp")
@@ -796,9 +796,9 @@ validate_identities() {
   echo "Git identity configuration is valid."
 }
 
-command="${1:-add}"
+command="${1:-help}"
 case "$command" in
-  add) [[ "$#" -le 1 ]] || { usage; exit 2; }; add_identity ;;
+  add) [[ "$#" -eq 1 ]] || { usage; exit 2; }; add_identity ;;
   list) [[ "$#" -eq 1 ]] || { usage; exit 2; }; list_identities ;;
   edit) [[ "$#" -eq 2 ]] || { usage; exit 2; }; edit_identity "$2" ;;
   remove) [[ "$#" -eq 2 ]] || { usage; exit 2; }; remove_identity "$2" ;;

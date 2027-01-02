@@ -297,7 +297,7 @@ if [ -f "$HOME/.gitconfig.identities" ]; then
     esac
   done < <(sed -n 's/^[[:space:]]*\[includeIf[[:space:]]*"\(gitdir[^"]*\)".*/\1/p' "$HOME/.gitconfig.identities")
 elif [ "$identity_count" -gt 0 ]; then
-  warn "missing: ~/.gitconfig.identities - $identity_count ~/.gitconfig-* file(s) exist, so the includeIf rules are gone (re-add with bin/git-add-identity)"
+  warn "missing: ~/.gitconfig.identities - $identity_count ~/.gitconfig-* file(s) exist, so the includeIf rules are gone (re-add with bin/git-identity)"
 fi
 
 if [ ! -f "$HOME/.gitconfig.local" ] && [ -L "$HOME/.gitconfig" ]; then

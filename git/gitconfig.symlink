@@ -1,7 +1,7 @@
 # Who am I (generated from gitconfig.local.symlink.example by script/bootstrap)
 [include]
         path = ~/.gitconfig.local
-# Folder-scoped identities (built up by bin/git-add-identity, silently ignored if missing)
+# Folder-scoped identities (built up by bin/git-identity, silently ignored if missing)
 [include]
         path = ~/.gitconfig.identities
 [color]

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Exercise bin/git-add-identity under the system bash with a sandboxed HOME:
+# Exercise bin/git-identity under the system bash with a sandboxed HOME:
 # spaced paths, escaped values, overlap prompts, rule precedence, portable
 # ~/ paths, removal and malformed-config validation.
 
@@ -20,7 +20,7 @@ mkdir -p "$HOME/Projects/My Work/Client" "$HOME/Projects/My Work/Second" "$HOME/
 printf '[user]\n\tname = Primary\n\temail = primary@example.test\n' > "$HOME/.gitconfig.local"
 printf '[include]\n\tpath = ~/.gitconfig.local\n[include]\n\tpath = ~/.gitconfig.identities\n' > "$HOME/.gitconfig"
 
-bin="$root/bin/git-add-identity"
+bin="$root/bin/git-identity"
 WORK_EMAIL='work@example.test'
 CLIENT_EMAIL='client@example.test'
 PARENT_EMAIL='parent@example.test'
@@ -136,4 +136,10 @@ fi
 printf '%s\n' "$bad_out" | grep -Fq 'not valid git config' || fail "validate did not explain the malformed file"
 mv "$tmp/identities.good" "$HOME/.gitconfig.identities"
 
-echo "git-add-identity tests passed."
+# 8. Without a command the help is shown and nothing changes.
+before="$(cat "$HOME/.gitconfig.identities")"
+help_out="$(run </dev/null)"
+case "$help_out" in *Usage:*) ;; *) fail "running without a command did not print help" ;; esac
+assert_equals "$(cat "$HOME/.gitconfig.identities")" "$before"
+
+echo "git-identity tests passed."

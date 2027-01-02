@@ -86,8 +86,8 @@ Create `~/.localgroups` **before** the first bootstrap: it tells `script/install
 1. Install Xcode Command Line Tools and clone the repo ([install](#install)), create `~/.localgroups` **before** `script/bootstrap`, then run it - bootstrap's effects are covered in [install](#install); on Intel, use the [MacPorts manual order](#intel-macs)
 2. Open 1Password (installed by the Brewfile), sign in, and enable the SSH agent and CLI integration: Settings → Developer → *Use the SSH agent* + *Connect with 1Password CLI*. If `op account list` is empty, run `op account add` once (browser sign-in) so `local-restore` can use the CLI
 3. `local-restore` (if you have a backup) - brings back the 1Password bundle: `~/.localrc`, the SSH overrides, the Atuin key, `.ssh/*.pub` and the git identity files (needs step 2's CLI integration). Without a backup, continue with the next steps; bootstrap already created the primary identity
-4. `ssh-key-sync --dry-run` then `ssh-key-sync` (optional) - creates any missing `~/.ssh/*.pub` files from the public keys offered by the 1Password SSH agent. Without a backup this is useful if `~/.ssh/config.local` refers to a key file; `git-add-identity` also creates a missing file when you pick a key
-5. Configure or check folder-scoped identities: run `bin/git-add-identity` for each identity (it prompts for a folder and an SSH key); if `local-restore` brought them back, run `bin/git-add-identity validate`
+4. `ssh-key-sync --dry-run` then `ssh-key-sync` (optional) - creates any missing `~/.ssh/*.pub` files from the public keys offered by the 1Password SSH agent. Without a backup this is useful if `~/.ssh/config.local` refers to a key file; `git-identity` also creates a missing file when you pick a key
+5. Configure or check folder-scoped identities: run `bin/git-identity` for each identity (it prompts for a folder and an SSH key); if `local-restore` brought them back, run `bin/git-identity validate`
 6. Switch the git remote to SSH so `dot` can pull (see [install](#install))
 7. Recreate the Mackup storage link **before** restoring - a fresh machine has no `~/Mackup`, and `mackup restore` would silently create a local-only one:
    ```sh
@@ -124,8 +124,8 @@ These files are per machine and **never committed**:
 | File | Purpose | How it comes back after a reinstall |
 |---|---|---|
 | `~/.gitconfig.local` | Primary git identity (name + email) | `script/bootstrap` prompt |
-| `~/.gitconfig.identities` (+ `~/.gitconfig-*`) | Folder-scoped git identities (`includeIf` rules and SSH key choice) | `local-restore` (backed up), or `bin/git-add-identity` |
-| `~/.ssh/*.pub` | Public keys used by SSH; private keys stay in 1Password | `local-restore`, `ssh-key-sync`, or the `git-add-identity` key picker |
+| `~/.gitconfig.identities` (+ `~/.gitconfig-*`) | Folder-scoped git identities (`includeIf` rules and SSH key choice) | `local-restore` (backed up), or `bin/git-identity` |
+| `~/.ssh/*.pub` | Public keys used by SSH; private keys stay in 1Password | `local-restore`, `ssh-key-sync`, or the `git-identity` key picker |
 | `$HOME/.ssh/config.local` | Machine-specific SSH hosts/overrides | `local-restore`, or your own password manager |
 | `~/.localgroups` | App group for this machine (`work`, `personal`, …) | you create it: `cp system/localgroups.example ~/.localgroups` - **not backed up** |
 | `~/.localrc` | Machine-specific shell config (secrets, env) | `local-restore`, or your own password manager (template: `system/localrc.example`) |
@@ -161,14 +161,15 @@ local-restore "dotfiles: other-machine"   # restore another machine's backup
 
 ## git identities
 
-The primary identity is set during bootstrap; if you only ever commit as one identity, that's all you need. Folder-scoped identities are optional and managed with `bin/git-add-identity`:
+The primary identity is set during bootstrap; if you only ever commit as one identity, that's all you need. Folder-scoped identities are optional and managed with `bin/git-identity`:
 
 ```sh
-bin/git-add-identity                 # add an identity and choose its SSH key (interactive)
-bin/git-add-identity list            # list folder rules, config files and SSH keys
-bin/git-add-identity edit work       # change name, email or SSH key
-bin/git-add-identity remove work     # remove the identity and all its folder rules
-bin/git-add-identity validate        # check files, folders, SSH keys and rule conflicts
+bin/git-identity                 # show help
+bin/git-identity add             # add an identity and choose its SSH key (interactive)
+bin/git-identity list            # list folder rules, config files and SSH keys
+bin/git-identity edit work       # change name, email or SSH key
+bin/git-identity remove work     # remove the identity and all its folder rules
+bin/git-identity validate        # check files, folders, SSH keys and rule conflicts
 ```
 
 Each identity lives in `~/.gitconfig-<label>`; its folder rules live in `~/.gitconfig.identities` as `[includeIf "gitdir/i:..."]` blocks. Git then applies the matching name/email and `core.sshCommand` automatically (`/i` means case-insensitive path matching). Re-run the interactive add command with an existing label to attach another folder to that identity. Labels are restricted to letters, numbers, dots, underscores and hyphens.
@@ -181,7 +182,7 @@ When adding or editing an identity, the SSH picker lists keys discovered from th
 
 Private keys stay in 1Password; SSH and Git only need the public `.pub` files plus `core.sshCommand` (written by the identity picker as `ssh -o IdentitiesOnly=yes -i ~/.ssh/<key>.pub`). The configured agent is found through `ssh -G github.com`, so the shell's `SSH_AUTH_SOCK` does not have to point at 1Password.
 
-- `bin/ssh-key-sync [--dry-run]` creates missing `~/.ssh/*.pub` files for every public key the agent offers. It reuses existing matching files, never overwrites or deletes, and fails safely if the agent is unavailable, empty, refusing or silent. It is optional: the `git-add-identity` picker creates the file for the key you select. Use it when something outside Git identities (for example `~/.ssh/config.local`) needs a public key file.
+- `bin/ssh-key-sync [--dry-run]` creates missing `~/.ssh/*.pub` files for every public key the agent offers. It reuses existing matching files, never overwrites or deletes, and fails safely if the agent is unavailable, empty, refusing or silent. It is optional: the `git-identity` picker creates the file for the key you select. Use it when something outside Git identities (for example `~/.ssh/config.local`) needs a public key file.
 - `local-restore` restores archived `.ssh/*.pub` files without overwriting conflicts; existing files with the same key are kept.
 - First cloning into an identity folder already uses that identity's key; a repository outside all identity folders has no chosen key and may try keys in agent order.
 - If two identities share one key, a warning is shown but allowed. Rotating a key only changes the identity's `core.sshCommand`; the old `.pub` file is left in place until you delete it.

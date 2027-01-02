@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Exercise the SSH key picker in bin/git-add-identity with a fake agent:
+# Exercise the SSH key picker in bin/git-identity with a fake agent:
 # names/filenames/fingerprints, canonical file reuse, creating missing files,
 # rotation, shared-key warnings, custom sshCommand preservation, path input,
 # unavailable agent, unsafe selected paths and remove never deleting key files.
@@ -74,7 +74,7 @@ cp "$tmp/keys/personal.pub" "$HOME/.ssh/github_personal.pub"
 cp "$tmp/keys/extra.pub" "$HOME/.ssh/local_extra.pub"
 cp "$tmp/keys/extra.pub" "$HOME/keys/custom.pub"
 
-bin="$root/bin/git-add-identity"
+bin="$root/bin/git-identity"
 run() { /bin/bash "$bin" "$@"; }
 fail() { printf '%s\n' "$1" >&2; exit 1; }
 assert_equals() {
@@ -181,4 +181,4 @@ if grep -Fq 'unsafe' "$HOME/.gitconfig.identities" 2>/dev/null; then
   fail "unsafe key path added an identity rule"
 fi
 
-echo "git-add-identity SSH picker tests passed."
+echo "git-identity SSH picker tests passed."

@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 # SSH public-key discovery for scripts that need to select or sync agent keys.
-# Sourced by bin/git-add-identity and bin/ssh-key-sync.
+# Sourced by bin/git-identity and bin/ssh-key-sync.
 #
 # Public keys are read from the SSH agent with `ssh-add -L`; private keys are
 # never requested or written. Keys are matched by fingerprint, never by name.
@@ -113,7 +113,7 @@ ssh_keys_discover() {
 
   local socket line fp idx rest comment file first
   socket="$(ssh_keys_resolve_agent_socket)"
-  # shellcheck disable=SC2034  # read by bin/ssh-key-sync and bin/git-add-identity
+  # shellcheck disable=SC2034  # read by bin/ssh-key-sync and bin/git-identity
   SSH_KEYS_AGENT_SOCKET="$socket"
   if [[ -z "$socket" ]]; then
     SSH_KEYS_AGENT_STATUS=2
