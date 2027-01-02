@@ -186,7 +186,7 @@ Private keys stay in 1Password; SSH and Git only need the public `.pub` files pl
 
 - `bin/ssh-key-sync [--dry-run]` creates missing `~/.ssh/*.pub` files for every public key the agent offers. It reuses existing matching files, never overwrites or deletes, and fails safely if the agent is unavailable, empty, refusing or silent. It is optional: the `git-identity` picker creates the file for the key you select. Use it when something outside Git identities (for example `~/.ssh/config.local`) needs a public key file.
 - `local-restore` restores archived `.ssh/*.pub` files without overwriting conflicts; existing files with the same key are kept.
-- First cloning into an identity folder already uses that identity's key; a repository outside all identity folders has no chosen key and may try keys in agent order.
+- First cloning into an identity folder already uses that identity's key; a repository outside all identity folders has no chosen key and may try keys in agent order. To use one identity everywhere else, assign it to your home folder: `git identity assign <label> ~` (confirm the overlap warning). It sets name, email and key for every repository under `~`, on any site, and narrower folder rules still win. It does not affect plain `ssh` or repositories outside `~`; in a repository under `~` whose remote uses an SSH host alias, both the alias's key and the identity's key are candidates.
 - If two identities share one key, a warning is shown but allowed. Rotating a key only changes the identity's `core.sshCommand`; the old `.pub` file is left in place until you delete it.
 
 > **Note**: `user.name`/`user.email` scope *commit authorship*; `core.sshCommand` selects the SSH authentication key. They are independent fields stored in the same identity file.

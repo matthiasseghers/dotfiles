@@ -168,4 +168,12 @@ printf '%s\n' "$last" | grep -Fq 'no folders left' || fail "unassign did not men
 [ -f "$HOME/.gitconfig-client" ] || fail "unassign deleted the identity file"
 run list | grep -F '(no folder)' | grep -Fq '.gitconfig-client' || fail "list hides an identity without folders"
 
+# 10. An identity assigned to the home folder covers every other repo, and
+# narrower folder rules still win even though the broad rule was added later.
+printf 'y\n' | run assign client "$HOME" >/dev/null
+mkdir -p "$HOME/Elsewhere/repo"
+git init -q "$HOME/Elsewhere/repo"
+assert_equals "$(git -C "$HOME/Elsewhere/repo" config user.email)" "$CLIENT_EMAIL"
+assert_equals "$(git -C "$repo_other" config user.email)" "$PARENT_EMAIL"
+
 echo "git-identity tests passed."
