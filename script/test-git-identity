@@ -105,9 +105,13 @@ assert_equals "$(git config --file "$HOME/.gitconfig-client" --get user.name)" '
 assert_equals "$(git -C "$repo_client" config user.name)" 'Edited #1 ; Name'
 assert_equals "$(git config --file "$HOME/.gitconfig-client" --get core.sshCommand)" 'ssh -i ~/.ssh/id_client'
 
-# 6. Re-running add for an existing label attaches another folder; remove then
+# 6. add refuses an existing label; assign attaches another folder; remove then
 # previews and removes every rule for that identity.
-printf '%s\n' 'work' 'y' "$HOME/Projects/Other Work/" 'y' | run add >/dev/null
+if add_out="$(printf '%s\n' 'work' | run add 2>&1)"; then
+  fail "add accepted an existing label"
+fi
+printf '%s\n' "$add_out" | grep -Fq 'git identity assign work' || fail "add did not point to assign"
+printf 'y\n' | run assign work "$HOME/Projects/Other Work/" >/dev/null
 [ -d "$HOME/Projects/Other Work" ] || fail "test setup missing Other Work"
 grep -Fq 'gitdir/i:~/Projects/Other Work/' "$HOME/.gitconfig.identities" || fail "second folder rule was not added"
 repo_other_work="$HOME/Projects/Other Work/repo"
@@ -141,5 +145,27 @@ before="$(cat "$HOME/.gitconfig.identities")"
 help_out="$(run </dev/null)"
 case "$help_out" in *Usage:*) ;; *) fail "running without a command did not print help" ;; esac
 assert_equals "$(cat "$HOME/.gitconfig.identities")" "$before"
+
+# 9. unassign detaches one folder, keeps the identity and stays listed.
+mkdir -p "$HOME/Projects/Side"
+repo_side="$HOME/Projects/Side/repo"
+mkdir -p "$repo_side"
+git init -q "$repo_side"
+printf 'y\n' | run assign client "$HOME/Projects/Side" >/dev/null
+assert_equals "$(git -C "$repo_side" config user.email)" "$CLIENT_EMAIL"
+if run assign parent "$HOME/Projects/Side" >/dev/null 2>&1; then
+  fail "assign took over a folder that already has an identity"
+fi
+run unassign "$HOME/Projects/SIDE/" >/dev/null
+assert_equals "$(git -C "$repo_side" config user.email)" "$PARENT_EMAIL"
+assert_equals "$(git -C "$repo_client" config user.email)" "$CLIENT_EMAIL"
+if under="$(run unassign "$HOME/Projects/Side" 2>&1)"; then
+  fail "unassign succeeded without a rule"
+fi
+printf '%s\n' "$under" | grep -Fq 'covered by the rule' || fail "unassign did not name the parent rule"
+last="$(run unassign "$HOME/Projects/My Work/Client")"
+printf '%s\n' "$last" | grep -Fq 'no folders left' || fail "unassign did not mention the orphaned identity"
+[ -f "$HOME/.gitconfig-client" ] || fail "unassign deleted the identity file"
+run list | grep -F '(no folder)' | grep -Fq '.gitconfig-client' || fail "list hides an identity without folders"
 
 echo "git-identity tests passed."

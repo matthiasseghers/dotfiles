@@ -110,30 +110,48 @@ read_details_edit() {
   [[ "$email" == *@*.* ]] || die "enter a valid-looking email address"
 }
 
-read_folder() {
+resolve_folder() {
   local entered resolved
-  printf "Folder path (e.g. ~/Projects/Work/): "
-  IFS= read -r entered || die "could not read folder path"
-  entered="$(expand_tilde "$entered")"
+  entered="$(expand_tilde "$1")"
   [[ -d "$entered" ]] || die "folder '$entered' does not exist"
   resolved="$(cd "$entered" && pwd -P)" || die "could not resolve folder '$entered'"
   folder="${resolved%/}/"
 }
 
+read_folder() {
+  local entered
+  printf "Folder path (e.g. ~/Projects/Work/): "
+  IFS= read -r entered || die "could not read folder path"
+  resolve_folder "$entered"
+}
+
 usage() {
   cat <<'EOF'
 Usage:
-  git-identity add         Add an identity or another folder (interactive)
-  git-identity list        List configured identities, folders and SSH keys
-  git-identity edit LABEL  Change an identity's name, email or SSH key
-  git-identity remove LABEL
-                              Remove an identity and all its folder rules
-  git-identity validate    Check files, folders, SSH keys and rule conflicts
+  git identity add                    Create an identity (interactive)
+  git identity list                   Show identities, folders and SSH keys
+  git identity edit LABEL             Change name, email or SSH key
+  git identity remove LABEL           Delete an identity and its folder rules
+  git identity assign LABEL FOLDER    Use an identity in another folder
+  git identity unassign FOLDER        Detach a folder from its identity
+  git identity validate               Check files, folders, SSH keys and rules
+  git identity help                   Show this help
 EOF
 }
 
+list_unassigned_identities() {
+  local cfg name email
+  for cfg in "$HOME"/.gitconfig-*; do
+    [[ -f "$cfg" ]] || continue
+    identity_is_referenced "$cfg" && continue
+    name="$(git config --file "$cfg" --get user.name 2>/dev/null || true)"
+    email="$(git config --file "$cfg" --get user.email 2>/dev/null || true)"
+    [[ -n "$name" || -n "$email" ]] || continue
+    printf '%-48s %s  %s <%s>  ssh: %s\n' "(no folder)" "$cfg" "$name" "$email" "$(ssh_command_summary "$cfg")"
+  done
+}
+
 list_identities() {
-  [[ -f "$GITCONFIG_IDENTITIES" ]] || { echo "No folder-scoped identities configured."; return 0; }
   ensure_identities_valid
   local key target condition name email ssh_summary found=0
   while IFS= read -r key; do
@@ -155,6 +173,7 @@ list_identities() {
     found=1
   done < <(get_rule_keys)
   [[ "$found" -eq 1 ]] || echo "No folder-scoped identity rules configured."
+  list_unassigned_identities
 }
 
 check_folder_conflicts() {
@@ -621,36 +640,84 @@ write_ssh_selection() {
   esac
 }
 
+link_folder() {
+  local cfg_file="$1" folder="$2"
+  write_rule "includeIf.gitdir/i:$(portable_path "$folder").path" "$(portable_path "$cfg_file")" "$folder"
+}
+
 add_identity() {
   [[ -f "$HOME/.gitconfig.local" ]] || die "$HOME/.gitconfig.local does not exist; run script/bootstrap first"
   ensure_identities_valid
-  local label cfg_file answer rule_path target_value new_identity=false
+  local label cfg_file
   printf "Label (e.g. work): "
   IFS= read -r label || die "could not read label"
   valid_label "$label"
   cfg_file="$(identity_file "$label")"
-  if [[ -f "$cfg_file" ]]; then
-    echo "Identity '$label' already exists ($cfg_file)."
-    printf "Add another folder for identity '%s'? [y/N] " "$label"
-    IFS= read -r answer || answer=""
-    case "$answer" in y|Y) ;; *) echo "Nothing changed."; return 0 ;; esac
-  else
-    identity_is_referenced "$cfg_file" &&
-      die "$GITCONFIG_IDENTITIES references a missing $cfg_file; restore it or remove the stale rule"
-    read_details
-    new_identity=true
-  fi
+  [[ ! -f "$cfg_file" ]] ||
+    die "identity '$label' already exists; to use it in another folder run: git identity assign $label <folder>"
+  identity_is_referenced "$cfg_file" &&
+    die "$GITCONFIG_IDENTITIES references a missing $cfg_file; restore it or remove the stale rule"
+  read_details
   read_folder
   check_folder_conflicts "$folder" "$cfg_file"
-  if [[ "$new_identity" == "true" ]]; then
-    select_ssh_key "$cfg_file" add
-    write_identity_file "$cfg_file" "$name" "$email"
-    write_ssh_selection "$cfg_file" "$SSH_SELECTION_MODE"
-  fi
-  rule_path="$(portable_path "$folder")"
-  target_value="$(portable_path "$cfg_file")"
-  write_rule "includeIf.gitdir/i:${rule_path}.path" "$target_value" "$folder"
+  select_ssh_key "$cfg_file" add
+  write_identity_file "$cfg_file" "$name" "$email"
+  write_ssh_selection "$cfg_file" "$SSH_SELECTION_MODE"
+  link_folder "$cfg_file" "$folder"
   echo "Identity '$label' applies to $folder"
+}
+
+assign_folder() {
+  local label="$1" cfg_file
+  valid_label "$label"
+  ensure_identities_valid
+  cfg_file="$(identity_file "$label")"
+  [[ -f "$cfg_file" ]] || die "identity '$label' does not exist ($cfg_file)"
+  resolve_folder "$2"
+  check_folder_conflicts "$folder" "$cfg_file"
+  link_folder "$cfg_file" "$folder"
+  echo "Identity '$label' applies to $folder"
+}
+
+unassign_folder() {
+  ensure_identities_valid
+  local wanted wanted_lc key condition existing existing_lc target i
+  local -a keys=() targets=() parents=()
+  wanted="$(expand_tilde "$1")"
+  if [[ -d "$wanted" ]]; then
+    wanted="$(cd "$wanted" && pwd -P)"
+  elif [[ "$wanted" != /* ]]; then
+    wanted="$PWD/$wanted"
+  fi
+  wanted="${wanted%/}/"
+  wanted_lc="$(lower "$wanted")"
+  while IFS= read -r key; do
+    [[ -n "${key:-}" ]] || continue
+    condition="$(condition_of_key "$key")"
+    existing="$(folder_of_condition "$condition" || true)"
+    [[ -n "$existing" ]] || continue
+    existing="$(expand_tilde "$existing")"
+    existing="${existing%/}/"
+    existing_lc="$(lower "$existing")"
+    if [[ "$existing_lc" == "$wanted_lc" ]]; then
+      keys+=("$key")
+      targets+=("$(expand_tilde "$(rule_value "$key")")")
+    elif [[ "$wanted_lc" == "$existing_lc"* ]]; then
+      parents+=("$existing")
+    fi
+  done < <(get_rule_keys)
+  if [[ "${#keys[@]}" -eq 0 ]]; then
+    [[ "${#parents[@]}" -eq 0 ]] || die "no rule for $wanted; it is covered by the rule for ${parents[*]}"
+    die "no folder rule for $wanted"
+  fi
+  for ((i = 0; i < ${#keys[@]}; i++)); do
+    git config --file "$GITCONFIG_IDENTITIES" --unset-all "${keys[i]}"
+    target="${targets[i]}"
+    printf 'Detached %s from identity %s\n' "$wanted" "${target##*/.gitconfig-}"
+    if ! identity_is_referenced "$target"; then
+      printf 'That identity has no folders left; it is kept until you remove it.\n'
+    fi
+  done
 }
 
 edit_identity() {
@@ -800,6 +867,8 @@ command="${1:-help}"
 case "$command" in
   add) [[ "$#" -eq 1 ]] || { usage; exit 2; }; add_identity ;;
   list) [[ "$#" -eq 1 ]] || { usage; exit 2; }; list_identities ;;
+  assign) [[ "$#" -eq 3 ]] || { usage; exit 2; }; assign_folder "$2" "$3" ;;
+  unassign) [[ "$#" -eq 2 ]] || { usage; exit 2; }; unassign_folder "$2" ;;
   edit) [[ "$#" -eq 2 ]] || { usage; exit 2; }; edit_identity "$2" ;;
   remove) [[ "$#" -eq 2 ]] || { usage; exit 2; }; remove_identity "$2" ;;
   validate) [[ "$#" -eq 1 ]] || { usage; exit 2; }; validate_identities ;;

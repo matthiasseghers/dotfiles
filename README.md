@@ -169,10 +169,12 @@ bin/git-identity add             # add an identity and choose its SSH key (inter
 bin/git-identity list            # list folder rules, config files and SSH keys
 bin/git-identity edit work       # change name, email or SSH key
 bin/git-identity remove work     # remove the identity and all its folder rules
+bin/git-identity assign work ~/Projects/Side/    # use it in another folder
+bin/git-identity unassign ~/Projects/Side/       # detach that folder again
 bin/git-identity validate        # check files, folders, SSH keys and rule conflicts
 ```
 
-Each identity lives in `~/.gitconfig-<label>`; its folder rules live in `~/.gitconfig.identities` as `[includeIf "gitdir/i:..."]` blocks. Git then applies the matching name/email and `core.sshCommand` automatically (`/i` means case-insensitive path matching). Re-run the interactive add command with an existing label to attach another folder to that identity. Labels are restricted to letters, numbers, dots, underscores and hyphens.
+Each identity lives in `~/.gitconfig-<label>`; its folder rules live in `~/.gitconfig.identities` as `[includeIf "gitdir/i:..."]` blocks. Git then applies the matching name/email and `core.sshCommand` automatically (`/i` means case-insensitive path matching). An SSH key belongs to an identity, not to a folder: `assign` reuses an identity (name, email and key) in another folder, and `edit` changes the key for all its folders. For a different key in one folder, create a second identity (the name and email may be the same). `unassign` keeps the identity; `list` shows it as `(no folder)`. Labels are restricted to letters, numbers, dots, underscores and hyphens.
 
 The manager rejects duplicate folder assignments, warns before adding overlapping folder rules, and validates stale paths, malformed files or missing identity files. `list` shows each rule's name, email and current SSH key; `remove` previews every rule and file before deleting, then removes every rule that points to the selected identity as well as its config file — it never deletes SSH key files. New rules store paths under `$HOME` relative to `~` (and keep broader folders before narrower ones, so the more specific identity always wins); `validate` warns about older absolute paths.
 
