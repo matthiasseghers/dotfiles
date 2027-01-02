@@ -181,44 +181,4 @@ if grep -Fq 'unsafe' "$HOME/.gitconfig.identities" 2>/dev/null; then
   fail "unsafe key path added an identity rule"
 fi
 
-# 11. default: a github.com-only key which identities override and aliases ignore.
-default_file="$HOME/.ssh/config.default"
-printf '1\n' | run default >/dev/null 2>"$tmp/default.err"
-if grep -Fq 'also assigned' "$tmp/default.err"; then
-  fail "default warned about sharing a key with an identity"
-fi
-grep -Fxq '  IdentityFile ~/.ssh/id_personal_github.pub' "$default_file" || fail "default key not written"
-run list | grep -F 'everything else' | grep -Fq 'id_personal_github.pub' || fail "list omits the default key"
-
-# ssh expands ~ from the password database, so point a copy of the tracked
-# config at the sandbox before asking the real ssh how it resolves hosts.
-printf 'Host github-work\n  HostName github.com\n  IdentityFile %s/.ssh/alias.pub\n' "$HOME" > "$HOME/.ssh/config.local"
-for name in config.local config.default; do
-  sed "s#~/#$HOME/#g" "$HOME/.ssh/$name" > "$tmp/$name"
-done
-sed -e "s#~/.ssh/config\\.#$tmp/config.#g" -e "s#~/#$HOME/#g" "$root/ssh/config" > "$tmp/ssh_config"
-resolved() { /usr/bin/ssh -F "$tmp/ssh_config" -G "$1" 2>/dev/null; }
-resolved github.com | grep -Fq 'id_personal_github.pub' || fail "ssh config does not apply the default to github.com"
-if resolved github-work | grep -Fq 'id_personal_github.pub'; then
-  fail "the default key leaked into a host alias"
-fi
-
-printf 'k\n' | run default >/dev/null 2>&1
-grep -Fq 'id_personal_github.pub' "$default_file" || fail "keep changed the default key"
-printf '2\n' | run default >/dev/null 2>&1
-grep -Fq 'id_github_work_mattsegh.pub' "$default_file" || fail "default key was not replaced"
-mv "$HOME/.ssh/id_github_work_mattsegh.pub" "$tmp/moved.pub"
-if run validate >/dev/null 2>&1; then
-  fail "validate accepted a missing default key file"
-fi
-mv "$tmp/moved.pub" "$HOME/.ssh/id_github_work_mattsegh.pub"
-printf 'n\n' | run default >/dev/null 2>&1
-[[ ! -e "$default_file" ]] || fail "choosing no key kept the default config"
-
-printf 'Host github.com\n' > "$default_file"
-if printf '1\n' | run default >/dev/null 2>&1; then
-  fail "default overwrote a hand-written file"
-fi
-assert_equals "$(cat "$default_file")" 'Host github.com'
-
 echo "git-identity SSH picker tests passed."

@@ -5,12 +5,6 @@
 
 set -euo pipefail
 GITCONFIG_IDENTITIES="$HOME/.gitconfig.identities"
-# Included by ssh/config. An identity's core.sshCommand key is offered first, and
-# host aliases are unaffected because only the name github.com matches.
-DEFAULT_SSH_CONFIG="$HOME/.ssh/config.default"
-DEFAULT_MARKER='# Managed by git-identity default.'
-SSH_WARN_SHARED=true
-DEFAULT_TMP=""
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd -P)"
 # shellcheck source=script/lib/ssh-keys.sh
 # shellcheck disable=SC1091
@@ -140,7 +134,6 @@ Usage:
   git identity remove LABEL           Delete an identity and its folder rules
   git identity assign LABEL FOLDER    Use an identity in another folder
   git identity unassign FOLDER        Detach a folder from its identity
-  git identity default                Choose the github.com key used elsewhere
   git identity validate               Check files, folders, SSH keys and rules
   git identity help                   Show this help
 EOF
@@ -181,7 +174,6 @@ list_identities() {
   done < <(get_rule_keys)
   [[ "$found" -eq 1 ]] || echo "No folder-scoped identity rules configured."
   list_unassigned_identities
-  printf '%-48s %s\n' "(everything else on github.com)" "ssh: $(default_key_summary)"
 }
 
 check_folder_conflicts() {
@@ -482,7 +474,6 @@ pick_existing_key_file() {
 
 warn_shared_key() {
   local fp="$1" cfg_file="$2" labels
-  [[ "$SSH_WARN_SHARED" == "true" ]] || return 0
   [[ -n "$fp" ]] || return 0
   load_identity_key_map
   labels="$(labels_for_key_fp "$fp" "$cfg_file")"
@@ -654,71 +645,6 @@ link_folder() {
   write_rule "includeIf.gitdir/i:$(portable_path "$folder").path" "$(portable_path "$cfg_file")" "$folder"
 }
 
-ensure_default_config_managed() {
-  [[ -e "$DEFAULT_SSH_CONFIG" || -L "$DEFAULT_SSH_CONFIG" ]] || return 0
-  [[ "$(head -n 1 "$DEFAULT_SSH_CONFIG" 2>/dev/null)" == "$DEFAULT_MARKER" ]] ||
-    die "$DEFAULT_SSH_CONFIG was not written by git identity; move it aside first"
-}
-
-default_key_path() {
-  [[ -f "$DEFAULT_SSH_CONFIG" ]] || return 0
-  sed -n 's/^[[:space:]]*IdentityFile[[:space:]]*//p' "$DEFAULT_SSH_CONFIG" | head -n 1
-}
-
-default_key_summary() {
-  local path
-  path="$(default_key_path)"
-  if [[ -z "$path" ]]; then
-    printf 'no key chosen'
-  elif [[ -f "$(expand_tilde "$path")" ]]; then
-    printf '%s' "$path"
-  else
-    printf '%s (missing)' "$path"
-  fi
-}
-
-validate_default_key() {
-  local path
-  path="$(default_key_path)"
-  [[ -n "$path" ]] || return 0
-  path="$(expand_tilde "$path")"
-  ssh_key_is_public_file "$path" && return 0
-  printf 'Error: default SSH key file is missing or invalid: %s\n' "$path"
-  return 1
-}
-
-default_key() {
-  local current tmp
-  ensure_identities_valid
-  ensure_default_config_managed
-  # The picker works on a git config file, so present the current default as one.
-  DEFAULT_TMP="$(mktemp "${TMPDIR:-/tmp}/dotfiles-default.XXXXXX")" || die "could not create a temporary file"
-  trap 'rm -f "$DEFAULT_TMP"' EXIT
-  current="$(default_key_path)"
-  [[ -z "$current" ]] ||
-    git config --file "$DEFAULT_TMP" core.sshCommand "ssh -o IdentitiesOnly=yes -i $current"
-  SSH_WARN_SHARED=false
-  select_ssh_key "$DEFAULT_TMP" edit
-  case "$SSH_SELECTION_MODE" in
-    keep) echo "Nothing changed." ;;
-    none)
-      rm -f "$DEFAULT_SSH_CONFIG"
-      echo "No default SSH key."
-      ;;
-    path)
-      ssh_key_prepare_ssh_dir || die "could not prepare the SSH directory"
-      tmp="$(mktemp "$DEFAULT_SSH_CONFIG.XXXXXX")" || die "could not create a temporary file"
-      printf '%s\nHost github.com\n  IdentitiesOnly yes\n  IdentityFile %s\n' \
-        "$DEFAULT_MARKER" "$SSH_SELECTED_DISPLAY" > "$tmp"
-      chmod 600 "$tmp"
-      mv "$tmp" "$DEFAULT_SSH_CONFIG"
-      echo "Default github.com key: $SSH_SELECTED_DISPLAY"
-      grep -q 'config\.default' "$HOME/.ssh/config" 2>/dev/null ||
-        printf 'Warning: your SSH config does not include config.default; run ssh/install.sh\n' >&2
-      ;;
-  esac
-}
-
 add_identity() {
   [[ -f "$HOME/.gitconfig.local" ]] || die "$HOME/.gitconfig.local does not exist; run script/bootstrap first"
   ensure_identities_valid
@@ -846,18 +772,13 @@ remove_identity() {
 }
 
 validate_identities() {
-  local default_errors=0
-  validate_default_key || default_errors=1
-  if [[ ! -f "$GITCONFIG_IDENTITIES" ]]; then
-    echo "No identity rules to validate."
-    return "$default_errors"
-  fi
+  [[ -f "$GITCONFIG_IDENTITIES" ]] || { echo "No identity rules to validate."; return 0; }
   if ! git config --file "$GITCONFIG_IDENTITIES" --list >/dev/null; then
     printf 'Error: %s is not valid git config\n' "$GITCONFIG_IDENTITIES"
     printf 'Validation failed: 1 error(s).\n'
     return 1
   fi
-  local errors="$default_errors" key target condition folder raw_folder raw_target name email i j
+  local errors=0 key target condition folder raw_folder raw_target name email i j
   local cmd ssh_path ssh_fp
   local -a targets=() folders=() folders_lc=() ssh_fps=()
   while IFS= read -r key; do
@@ -950,7 +871,6 @@ case "$command" in
   unassign) [[ "$#" -eq 2 ]] || { usage; exit 2; }; unassign_folder "$2" ;;
   edit) [[ "$#" -eq 2 ]] || { usage; exit 2; }; edit_identity "$2" ;;
   remove) [[ "$#" -eq 2 ]] || { usage; exit 2; }; remove_identity "$2" ;;
-  default) [[ "$#" -eq 1 ]] || { usage; exit 2; }; default_key ;;
   validate) [[ "$#" -eq 1 ]] || { usage; exit 2; }; validate_identities ;;
   -h|--help|help) usage ;;
   *) usage >&2; exit 2 ;;
